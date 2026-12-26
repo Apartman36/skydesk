@@ -331,6 +331,17 @@ namespace WinSshGui
                    action == "scroll" || action == "type" || action == "key";
         }
 
+        private static bool IsForegroundStale(IntPtr fgBefore, uint pidBefore, Dictionary<string, object> resp)
+        {
+            IntPtr fgNow = Win32.GetForegroundWindow();
+            if (fgBefore != IntPtr.Zero && fgNow != fgBefore && Win32.GetWindowPid(fgNow) != pidBefore)
+            {
+                Fail(resp, "stale_element", "Window changed");
+                return true;
+            }
+            return false;
+        }
+
         private static bool CheckMutatingGuardrails(Dictionary<string, object> req, Dictionary<string, object> resp, int sid, bool act, Stopwatch sw)
         {
             string expectedLayout = GetStr(req, "expected_layout_hash", "").Trim();
@@ -518,9 +529,14 @@ namespace WinSshGui
                     case "click":
                         HumanProfile clickHp = HumanInput.ParseProfile(req);
                         int clickX, clickY;
-                        if (GetInt(req, "uia_index", 0) > 0)
+                        bool clickByUia = GetInt(req, "uia_index", 0) > 0;
+                        IntPtr clickFgBefore = IntPtr.Zero;
+                        uint clickPidBefore = 0u;
+                        if (clickByUia)
                         {
                             if (!TryResolveAnnotatedCenter(req, resp, out clickX, out clickY)) break;
+                            clickFgBefore = Win32.GetForegroundWindow();
+                            clickPidBefore = Win32.GetWindowPid(clickFgBefore);
                         }
                         else { clickX = GetInt(req, "x", 0); clickY = GetInt(req, "y", 0); }
                         if (!PerformPointHitCheck(clickX, clickY, req, resp)) break;
@@ -529,6 +545,7 @@ namespace WinSshGui
                             Win32.CheckPointTargetAccess(clickX, clickY);
                             SplitMix64 clickRng = HumanInput.CreateRng(req);
                             HumanInput.Approach(clickX, clickY, clickHp, ref clickRng, true);
+                            if (clickByUia && IsForegroundStale(clickFgBefore, clickPidBefore, resp)) break;
                             if (!PerformPointHitCheck(clickX, clickY, req, resp)) break;
                             HumanInput.ClickAtCurrent(clickX, clickY, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"), clickHp, ref clickRng);
                         }
@@ -565,12 +582,7 @@ namespace WinSshGui
                                 int curSid; bool curActive; GetSessionState(out curSid, out curActive);
                                 if (!CheckMutatingGuardrails(req, resp, curSid, curActive, sw)) return resp;
                             }
-                            IntPtr fgNowClick = Win32.GetForegroundWindow();
-                            if (fgBeforeWalk != IntPtr.Zero && fgNowClick != fgBeforeWalk && Win32.GetWindowPid(fgNowClick) != fgBeforePid)
-                            {
-                                Fail(resp, "stale_element", "Window changed");
-                                break;
-                            }
+                            if (IsForegroundStale(fgBeforeWalk, fgBeforePid, resp)) break;
                             int uiaCx, uiaCy;
                             if (!TryComputeCenterFromElement(matchedEl, out uiaCx, out uiaCy))
                             { Fail(resp, "element_not_found", "Missing center"); break; }
@@ -580,12 +592,7 @@ namespace WinSshGui
                                 Win32.CheckPointTargetAccess(uiaCx, uiaCy);
                                 SplitMix64 cuiaRng = HumanInput.CreateRng(req);
                                 HumanInput.Approach(uiaCx, uiaCy, cuiaHp, ref cuiaRng, true);
-                                IntPtr fgAfterFly = Win32.GetForegroundWindow();
-                                if (fgBeforeWalk != IntPtr.Zero && fgAfterFly != fgBeforeWalk && Win32.GetWindowPid(fgAfterFly) != fgBeforePid)
-                                {
-                                    Fail(resp, "stale_element", "Window changed");
-                                    break;
-                                }
+                                if (IsForegroundStale(fgBeforeWalk, fgBeforePid, resp)) break;
                                 if (!PerformPointHitCheck(uiaCx, uiaCy, req, resp)) break;
                                 HumanInput.ClickAtCurrent(uiaCx, uiaCy, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"), cuiaHp, ref cuiaRng);
                             }
@@ -654,6 +661,8 @@ namespace WinSshGui
                         {
                             int tx, ty;
                             if (!TryResolveAnnotatedCenter(req, resp, out tx, out ty)) break;
+                            IntPtr typeFgBefore = Win32.GetForegroundWindow();
+                            uint typePidBefore = Win32.GetWindowPid(typeFgBefore);
                             if (!PerformPointHitCheck(tx, ty, req, resp)) break;
                             Dictionary<string, object> mEl = resp["matched"] as Dictionary<string, object>;
                             string mRole = GetStr(mEl, "role", "");
@@ -663,6 +672,7 @@ namespace WinSshGui
                             {
                                 Win32.CheckPointTargetAccess(tx, ty);
                                 HumanInput.Approach(tx, ty, typeHp, ref typeRng, true);
+                                if (IsForegroundStale(typeFgBefore, typePidBefore, resp)) break;
                                 if (!PerformPointHitCheck(tx, ty, req, resp)) break;
                                 HumanInput.ClickAtCurrent(tx, ty, false, false, false, typeHp, ref typeRng);
                                 HumanInput.SleepPause(typeHp, ref typeRng, false);
@@ -853,9 +863,18 @@ namespace WinSshGui
                                     if (!string.IsNullOrEmpty(batchExpProc) && !effectiveStep.ContainsKey("expect_process")) effectiveStep["expect_process"] = batchExpProc;
                                     if (batchExpPid > 0 && !effectiveStep.ContainsKey("expect_pid")) effectiveStep["expect_pid"] = batchExpPid;
                                     if (batchExpHwnd > 0L && !effectiveStep.ContainsKey("expect_hwnd")) effectiveStep["expect_hwnd"] = batchExpHwnd;
-                                    if (!string.IsNullOrEmpty(batchHuman) && !effectiveStep.ContainsKey("human")) effectiveStep["human"] = batchHuman;
-                                    if (hasBatchSeed && !effectiveStep.ContainsKey("human_seed"))
-                                        effectiveStep["human_seed"] = unchecked(batchSeed + (long)(stepIdx + 1) * unchecked((long)0x9E3779B97F4A7C15UL));
+                                    if (!string.IsNullOrEmpty(batchHuman))
+                                    {
+                                        object shObj;
+                                        if (!effectiveStep.TryGetValue("human", out shObj) || shObj == null || (shObj is string && string.IsNullOrWhiteSpace((string)shObj)))
+                                            effectiveStep["human"] = batchHuman;
+                                    }
+                                    if (hasBatchSeed)
+                                    {
+                                        object ssObj;
+                                        if (!effectiveStep.TryGetValue("human_seed", out ssObj) || ssObj == null)
+                                            effectiveStep["human_seed"] = unchecked(batchSeed + (long)(stepIdx + 1) * unchecked((long)0x9E3779B97F4A7C15UL));
+                                    }
                                 }
 
                                 if (stepAct == "shutdown")

@@ -2,7 +2,7 @@
 
 `win-ssh-gui` defaults to fast, instant input injection (`human="off"`). An optional, experimental **human-like input pacing** mode (`subtle`, `natural`, `casual`) is available for UI workflows where smooth cursor traversal and paced keystrokes improve reliability or observability.
 
-> **Experimental & Opt-In:** This feature is disabled by default (`off`). When disabled or omitted, the listener executes the exact existing fast path with zero extra latency or behavioral changes.
+> **Experimental & Opt-In:** This feature is disabled by default (`off`). When disabled or omitted, the listener executes the exact existing fast path with zero extra latency or behavioral changes. Currently staged on branch `feat/human-input` for future v4.1+ integration.
 
 ---
 
@@ -36,7 +36,7 @@
 ## Safety Guarantees Preserved
 
 - **Physical user kill-switch:** Cursor drift (`> 40 px` Euclidean distance) is checked on every pointer microstep, between wheel notches, and during typing/pauses, aborting fail-closed with `user_interrupted`.
-- **Pre-click target re-check:** After cursor flight and hover settle, `PerformPointHitCheck` (`expect_process` / `expect_pid` / `expect_hwnd`) and target access checks (`target_elevated` / `target_hung`) run again immediately before `mouseDown` so a popup or window switch during flight fails closed instead of clicking the wrong window. `click_uia` also re-verifies that the foreground window did not change during flight (`stale_element`).
+- **Pre-click target re-check:** After cursor flight and hover settle, `PerformPointHitCheck` (`expect_process` / `expect_pid` / `expect_hwnd`) and target access checks (`target_elevated` / `target_hung`) run again immediately before `mouseDown` so a popup or window switch during flight fails closed instead of clicking the wrong window. `click_uia` as well as `click`/`type` with `uia_index` also re-verify that the foreground window did not change during flight (`stale_element`).
 - **Guaranteed release:** `mouseUp` (on `click` and `drag`) and `keyUp` (on `type` and `key`) always execute inside `try/finally` blocks.
 - **Timeout scaling:** Python CLI and MCP automatically expand `read_timeout` via `calc_action_timeout` and `estimate_batch_timeout` when `human != "off"`, and the listener's `ReqDedupCache` in-flight wait accommodates long paced typing and batch sequences (`300 s`).
 
@@ -93,7 +93,7 @@ In `win_gui_batch`, a top-level `"human"` value applies to all input steps unles
 
 ## Platform & Windows `SendInput` Limitations
 
-- **OS injection flags (`LLMHF_INJECTED` / `LLKHF_INJECTED`):** All mouse and keyboard events are injected through the documented Win32 `SendInput` API from a standard limited-privilege user-mode process. The Windows kernel automatically sets `LLMHF_INJECTED` on low-level mouse hooks and `LLKHF_INJECTED` on low-level keyboard hooks for every `SendInput` event. Human pacing changes event kinematics and timing only; it does not and cannot clear Windows kernel injection flags.
+- **OS injection flags (`LLMHF_INJECTED` / `LLKHF_INJECTED`) & transparent tagging:** All mouse and keyboard events are injected through the documented Win32 `SendInput` API from a standard limited-privilege user-mode process, carrying the standard `dwExtraInfo = 0x57534732` tag documented in `docs/SPEC.md`. The Windows kernel automatically sets `LLMHF_INJECTED` on low-level mouse hooks and `LLKHF_INJECTED` on low-level keyboard hooks for every `SendInput` event. Human pacing changes event kinematics and timing only; it does not and cannot clear Windows kernel injection flags.
 - **Security boundaries unchanged:** UIPI / elevated Admin windows (`target_elevated`), lock screens and UAC secure desktops (`locked`), and applications using exclusive hardware raw input remain governed by standard Windows isolation rules.
 - **Not a kernel driver:** No drivers, hooks, or undocumented OS interfaces are used.
 - **Latency trade-off:** Paced actions intentionally take longer than fast mode (hundreds of milliseconds per pointer move, seconds for multi-sentence typing). Use `"off"` (or `"subtle"`) for high-throughput automation loops where hover physics or visual pacing are not required.

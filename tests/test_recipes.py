@@ -511,6 +511,27 @@ class TestRecipesV310(unittest.TestCase):
         self.assertNotIn("coord_space", batch_payload["steps"][0])
         self.assertEqual(batch_payload["steps"][1]["window_closed"], "Progress")
 
+        # dry_run validates and previews human pacing profile
+        ok_dry_h, m_dry_h = self._call({
+            "mode": "run",
+            "name": "shot_click_close",
+            "params": {"cx": 100, "cy": 50},
+            "human": "natural",
+            "dry_run": True,
+        })
+        self.assertTrue(ok_dry_h, m_dry_h)
+        self.assertEqual(m_dry_h["batch"].get("human"), "natural")
+
+        ok_dry_bad, m_dry_bad = self._call({
+            "mode": "run",
+            "name": "shot_click_close",
+            "params": {"cx": 100, "cy": 50},
+            "human": "bogus",
+            "dry_run": True,
+        })
+        self.assertFalse(ok_dry_bad)
+        self.assertEqual(m_dry_bad["error_code"], "invalid_argument")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,9 +36,9 @@ SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
 HUMAN_PROFILES = ("off", "subtle", "natural", "casual")
 _HUMAN_TIMEOUT_PARAMS = {
-    "subtle": {"mouse": 1500, "drag": 2200, "key": 350, "char": 150, "scroll": 80, "paste": 1000},
-    "natural": {"mouse": 2500, "drag": 4500, "key": 600, "char": 240, "scroll": 150, "paste": 1800},
-    "casual": {"mouse": 3500, "drag": 6500, "key": 900, "char": 360, "scroll": 210, "paste": 2600},
+    "subtle": {"mouse": 1500, "drag": 2200, "key": 350, "char": 150, "sent": 90, "scroll": 80, "paste": 1000},
+    "natural": {"mouse": 2500, "drag": 4500, "key": 600, "char": 240, "sent": 260, "scroll": 150, "paste": 1800},
+    "casual": {"mouse": 3500, "drag": 6500, "key": 900, "char": 360, "sent": 380, "scroll": 210, "paste": 2600},
 }
 _FALLBACK_SOCK_DIR = None
 _AUTO_INIT_LOCK = threading.Lock()
@@ -106,10 +106,18 @@ def normalize_human_profile(val, default: str = "off") -> str:
     return s
 
 
+def _count_sentence_terminators(text: str) -> int:
+    if not text:
+        return 0
+    norm = text.replace("\r\n", "\n")
+    return sum(1 for ch in norm if ch in ".!?\n\r")
+
+
 def estimate_human_extra_ms(
     action: str,
     human: str = "off",
     *,
+    text: str = "",
     text_len: int = 0,
     paste: bool = False,
     delta: int = 0,
@@ -144,7 +152,9 @@ def estimate_human_extra_ms(
             extra += params["key"] + 250
         if paste:
             return extra + params["paste"]
-        return extra + max(0, int(text_len)) * params["char"] + 500
+        eff_len = len(text) if text else max(0, int(text_len))
+        sent_ms = _count_sentence_terminators(text) * params["sent"]
+        return extra + eff_len * params["char"] + sent_ms + 500
     return 0
 
 
@@ -655,11 +665,13 @@ def estimate_batch_timeout(steps: list, human: str = "off") -> int:
             drag_base = steps_n * step_ms + 250 if step_h == "off" else estimate_human_extra_ms("drag", step_h)
             total_ms += drag_base + _clamp_wait_ms(st.get("wait_ms", 250), 250)
         elif act == "type":
-            txt_len = len(str(st.get("text", "")))
+            txt_str = str(st.get("text", ""))
+            txt_len = len(txt_str)
             is_paste = bool(st.get("paste"))
             h_extra = estimate_human_extra_ms(
                 "type",
                 step_h,
+                text=txt_str,
                 text_len=txt_len,
                 paste=is_paste,
                 uia_index=_safe_int(st.get("uia_index", 0), 0),
@@ -2715,6 +2727,7 @@ def main(argv=None) -> int:
                 extra_ms=(len(type_text) * 5 + 200) if eff_h == "off" else 0,
                 human=eff_h,
                 action="type",
+                text=type_text,
                 text_len=len(type_text),
                 uia_index=args.uia_index,
                 clear=args.clear,

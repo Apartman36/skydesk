@@ -369,16 +369,11 @@ namespace WinSshGui
                 throw new AgentException("input_blocked", "SendInput blocked", (int)sent, (int)expected);
         }
 
-        internal static INPUT MakeMouseInput(int dx, int dy, uint f, uint md, IntPtr extra)
+        internal static INPUT MakeMouseInput(int dx, int dy, uint f, uint md)
         {
             INPUT i = new INPUT();
-            i.type = 0; i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.dwFlags = f; i.u.mi.mouseData = md; i.u.mi.dwExtraInfo = extra;
+            i.type = 0; i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.dwFlags = f; i.u.mi.mouseData = md; i.u.mi.dwExtraInfo = ExtraInfoTag;
             return i;
-        }
-
-        private static INPUT MakeMouseInput(int dx, int dy, uint f, uint md)
-        {
-            return MakeMouseInput(dx, dy, f, md, ExtraInfoTag);
         }
 
         private static void SendMouseEvent(uint f, uint md)
@@ -468,7 +463,7 @@ namespace WinSshGui
             if (deltaX != 0) SendMouseEvent(0x01000u, unchecked((uint)deltaX));
         }
 
-        internal static INPUT MakeVkInput(ushort vk, bool keyUp, IntPtr extra)
+        internal static INPUT MakeVkInput(ushort vk, bool keyUp)
         {
             uint ext = Array.IndexOf(ExtendedVks, vk) >= 0 ? 0x0001u : 0u;
             ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFF);
@@ -477,28 +472,18 @@ namespace WinSshGui
             inp.u.ki.wVk = vk;
             inp.u.ki.wScan = scan;
             inp.u.ki.dwFlags = ext | (keyUp ? 0x0002u : 0u);
-            inp.u.ki.dwExtraInfo = extra;
+            inp.u.ki.dwExtraInfo = ExtraInfoTag;
             return inp;
         }
 
-        private static INPUT MakeVkInput(ushort vk, bool keyUp)
-        {
-            return MakeVkInput(vk, keyUp, ExtraInfoTag);
-        }
-
-        internal static INPUT MakeUnicodeInput(char c, bool keyUp, IntPtr extra)
+        internal static INPUT MakeUnicodeInput(char c, bool keyUp)
         {
             INPUT inp = new INPUT();
             inp.type = 1;
             inp.u.ki.wScan = (ushort)c;
             inp.u.ki.dwFlags = 0x0004u | (keyUp ? 0x0002u : 0u);
-            inp.u.ki.dwExtraInfo = extra;
+            inp.u.ki.dwExtraInfo = ExtraInfoTag;
             return inp;
-        }
-
-        private static INPUT MakeUnicodeInput(char c, bool keyUp)
-        {
-            return MakeUnicodeInput(c, keyUp, ExtraInfoTag);
         }
 
         private static void FlushInputBatch(List<INPUT> b, IntPtr syncHwnd, bool sl)

@@ -841,13 +841,19 @@ class TestCSharpV20Audit(unittest.TestCase):
             "GetDoubleClickTime()",
             "Math.Min(170.0, 0.5 * sysDbl)",
             "0xC001u",
-            "IntPtr.Zero",
+            "Math.Abs((long)totalDelta)",
+            "(rem + 19L) / 20L",
             "Win32.SendInputsChecked",
             "Win32.CheckCursorNotInterrupted",
             "MoveCursor(x2, y2, p, ref rng, false, v[20])",
         ):
             with self.subTest(human_tok=tok):
                 self.assertIn(tok, human_src)
+
+        # Transparent ExtraInfoTag preserved in human mode (no IntPtr.Zero dwExtraInfo override)
+        self.assertNotIn("MakeMouseInput(nx, ny, 0xC001u, 0u, IntPtr.Zero)", human_src)
+        self.assertNotIn("MakeVkInput(vk, false, IntPtr.Zero)", human_src)
+        self.assertNotIn("MakeUnicodeInput(c, false, IntPtr.Zero)", human_src)
 
         # Guaranteed release in finally on click, drag, and key combo
         for method in ("ClickAtCurrent", "DragFromCurrent", "SendVkCombo", "SendSingleKeyWithDwell"):
@@ -856,6 +862,8 @@ class TestCSharpV20Audit(unittest.TestCase):
             self.assertIn("finally", m.group(1), f"{method} missing finally release guard")
 
         # Program.cs re-runs PerformPointHitCheck after HumanInput.Approach before mouseDown
+        # and checks IsForegroundStale on uia_index click/type and click_uia
+        self.assertIn("private static bool IsForegroundStale(", prog_src)
         for case_name, next_case in (
             ("click", "click_uia"),
             ("click_uia", "drag"),
@@ -870,9 +878,13 @@ class TestCSharpV20Audit(unittest.TestCase):
             self.assertGreaterEqual(app_idx, 0, f"case {case_name} missing HumanInput.Approach")
             recheck_idx = body.find("PerformPointHitCheck(", app_idx)
             self.assertGreater(recheck_idx, app_idx, f"case {case_name} must re-run PerformPointHitCheck after cursor flight")
+            if case_name in ("click", "click_uia", "type"):
+                stale_idx = body.find("IsForegroundStale(", app_idx)
+                self.assertGreater(stale_idx, app_idx, f"case {case_name} must re-verify foreground window after cursor flight")
 
-        # Batch propagates top-level human profile & extended ReqDedupCache wait timeout
+        # Batch propagates top-level human profile (including null/empty step values) & extended ReqDedupCache wait timeout
         self.assertIn("string batchHuman = HumanInput.ValidateProfileName(req);", prog_src)
+        self.assertIn("string.IsNullOrWhiteSpace((string)shObj)", prog_src)
         self.assertIn("DEDUP_WAIT_MS = 300000;", auth_src)
         self.assertIn("inFlight.Done.Wait(DEDUP_WAIT_MS)", auth_src)
 
@@ -880,7 +892,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         doc_path = REPO_ROOT / "docs" / "HUMAN_INPUT.md"
         self.assertTrue(doc_path.is_file(), "Missing docs/HUMAN_INPUT.md")
         doc_txt = doc_path.read_text(encoding="utf-8")
-        for tok in ("LLMHF_INJECTED", "SendInput", "WIN_SSH_GUI_HUMAN", "subtle", "natural", "casual"):
+        for tok in ("LLMHF_INJECTED", "0x57534732", "SendInput", "WIN_SSH_GUI_HUMAN", "feat/human-input", "subtle", "natural", "casual"):
             self.assertIn(tok, doc_txt)
         for forbidden in ("anti-detect", "bypass detection", "stealth mode", "evade bot"):
             self.assertNotIn(forbidden, doc_txt.lower())

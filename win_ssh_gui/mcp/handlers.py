@@ -412,6 +412,7 @@ def _get_cached_config(cli) -> dict:
         gui_port=_RUNTIME_OPTS.get("gui_port"),
         local_dir=_RUNTIME_OPTS.get("local_dir") or "",
         token_file=_RUNTIME_OPTS.get("token_file") or "",
+        human=_RUNTIME_OPTS.get("human") or "",
     )
     with _CFG_CACHE_LOCK:
         _CFG_CACHE["key"] = cache_key
@@ -948,10 +949,13 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
             if eff_proc:
                 batch_args["expect_process"] = eff_proc
 
+            cli = _get_cli_module()
+            cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
             payload = {"action": "batch", "steps": resolved_steps}
             _apply_target_guard_args(payload, batch_args)
             _apply_post_shot_args(payload, batch_args, target=target_name)
             _apply_guard_args(payload, batch_args)
+            eff_h = _apply_human_arg(payload, a, cfg)
             if shot_layout and "expected_layout_hash" not in payload:
                 payload["expected_layout_hash"] = shot_layout
             if dry_run:
@@ -964,9 +968,6 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
                     "batch": payload,
                 }, target=target_name)
 
-            cli = _get_cli_module()
-            cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
-            eff_h = _apply_human_arg(payload, a, cfg)
             timeout = cli.estimate_batch_timeout(resolved_steps, human=eff_h)
             target_client = _get_target_client(cli, target_name) if target_name is not None else None
             try:
@@ -1425,6 +1426,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                         extra_ms=(len(txt) * 5 + 200) if eff_h == "off" else 0,
                         human=eff_h,
                         action="type",
+                        text=txt,
                         text_len=len(txt),
                         uia_index=uia_idx,
                         clear=bool(payload.get("clear")),

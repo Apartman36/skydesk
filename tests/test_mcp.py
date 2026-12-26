@@ -2244,6 +2244,28 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertTrue(ok4)
             self.assertEqual(sent3[0]["human"], "natural")
 
+        # Explicit --human ('off' or 'natural') cleanly overrides an invalid WIN_SSH_GUI_HUMAN env var
+        with mock.patch.dict(os.environ, {"WIN_SSH_GUI_HUMAN": "turbo"}, clear=False):
+            self.mcp.configure_runtime(human="off")
+            sent_o = []
+            with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_o.append(dict(p)), {"ok": True})[1]):
+                ok_o, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+            self.assertTrue(ok_o)
+            self.assertNotIn("human", sent_o[0])
+
+            self.mcp.configure_runtime(human="natural")
+            sent_n = []
+            with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_n.append(dict(p)), {"ok": True})[1]):
+                ok_n, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+            self.assertTrue(ok_n)
+            self.assertEqual(sent_n[0]["human"], "natural")
+
+            # Without explicit runtime override, invalid WIN_SSH_GUI_HUMAN fails closed
+            self.mcp.configure_runtime(human=None)
+            ok_bad_env, blocks_bad_env = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+            self.assertFalse(ok_bad_env)
+            self.assertEqual(json.loads(blocks_bad_env[0]["text"])["error_code"], "invalid_argument")
+
         # Strict validation rejects bad human values on tool call, batch step, configure_runtime, and env
         self.mcp.configure_runtime(human=None)
         with self.assertRaises(ValueError):

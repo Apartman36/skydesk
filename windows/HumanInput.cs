@@ -146,14 +146,14 @@ namespace WinSshGui
             {
                 int nx = Math.Max(0, Math.Min(65535, (int)Math.Floor((((x - vs.X) + 0.5) * 65536.0) / vs.Width)));
                 int ny = Math.Max(0, Math.Min(65535, (int)Math.Floor((((y - vs.Y) + 0.5) * 65536.0) / vs.Height)));
-                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeMouseInput(nx, ny, 0xC001u, 0u, IntPtr.Zero) });
+                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeMouseInput(nx, ny, 0xC001u, 0u) });
             }
             else Win32.SetCursorChecked(x, y);
         }
 
         private static void SendMouseRaw(uint flags, uint md)
         {
-            Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeMouseInput(0, 0, flags, md, IntPtr.Zero) });
+            Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeMouseInput(0, 0, flags, md) });
         }
 
         private static void MoveCursor(int tx, int ty, HumanProfile p, ref SplitMix64 rng, bool allowOv, double durMult)
@@ -302,15 +302,15 @@ namespace WinSshGui
         private static void ScrollAxis(uint flag, int totalDelta, int x, int y, double[] v, ref SplitMix64 rng)
         {
             if (totalDelta == 0) return;
-            int sign = totalDelta > 0 ? 1 : -1, rem = Math.Abs(totalDelta);
-            int unit = rem > 2400 ? Math.Max(120, (rem + 19) / 20) : 120;
-            while (rem > 0)
+            long sign = totalDelta > 0 ? 1L : -1L, rem = Math.Abs((long)totalDelta);
+            long unit = rem > 2400L ? Math.Max(120L, (rem + 19L) / 20L) : 120L;
+            while (rem > 0L)
             {
                 Win32.CheckCursorNotInterrupted(x, y);
-                int chunk = Math.Min(rem, unit);
-                SendMouseRaw(flag, unchecked((uint)(sign * chunk)));
+                long chunk = Math.Min(rem, unit);
+                SendMouseRaw(flag, unchecked((uint)(int)(sign * chunk)));
                 rem -= chunk;
-                if (rem > 0) SleepMs(rng.LogNormalMs(v[32], 0.28, (int)v[33], (int)v[34]), true, x, y);
+                if (rem > 0L) SleepMs(rng.LogNormalMs(v[32], 0.28, (int)v[33], (int)v[34]), true, x, y);
             }
         }
 
@@ -364,18 +364,18 @@ namespace WinSshGui
                     if (c == '\n' || c == '\r' || c == '\t')
                     {
                         ushort vk = (c == '\t') ? (ushort)0x09 : (ushort)0x0D;
-                        SendSingleKeyWithDwell(Win32.MakeVkInput(vk, false, IntPtr.Zero), Win32.MakeVkInput(vk, true, IntPtr.Zero), dwell);
+                        SendSingleKeyWithDwell(Win32.MakeVkInput(vk, false), Win32.MakeVkInput(vk, true), dwell);
                     }
                     else if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
                     {
                         char low = text[++i];
                         Win32.SendInputsChecked(new Win32.INPUT[] {
-                            Win32.MakeUnicodeInput(c, false, IntPtr.Zero), Win32.MakeUnicodeInput(c, true, IntPtr.Zero),
-                            Win32.MakeUnicodeInput(low, false, IntPtr.Zero), Win32.MakeUnicodeInput(low, true, IntPtr.Zero)
+                            Win32.MakeUnicodeInput(c, false), Win32.MakeUnicodeInput(c, true),
+                            Win32.MakeUnicodeInput(low, false), Win32.MakeUnicodeInput(low, true)
                         });
                         SleepMs(dwell, false, 0, 0);
                     }
-                    else SendSingleKeyWithDwell(Win32.MakeUnicodeInput(c, false, IntPtr.Zero), Win32.MakeUnicodeInput(c, true, IntPtr.Zero), dwell);
+                    else SendSingleKeyWithDwell(Win32.MakeUnicodeInput(c, false), Win32.MakeUnicodeInput(c, true), dwell);
 
                     if (i + 1 >= text.Length) break;
                     char nextC = text[i + 1];
@@ -414,19 +414,19 @@ namespace WinSshGui
             {
                 for (int i = 0; i < n - 1; i++)
                 {
-                    Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], false, IntPtr.Zero) });
+                    Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], false) });
                     pressed = i + 1;
                     SleepMs(rng.LogNormalMs(v[24] * 0.65, 0.25, 18, 95), false, 0, 0);
                 }
-                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[n - 1], false, IntPtr.Zero) });
+                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[n - 1], false) });
                 pressed = n;
                 SleepMs(rng.LogNormalMs(v[24], 0.25, (int)v[25], (int)v[26]), false, 0, 0);
-                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[n - 1], true, IntPtr.Zero) });
+                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[n - 1], true) });
                 pressed = n - 1;
                 for (int i = n - 2; i >= 0; i--)
                 {
                     SleepMs(rng.LogNormalMs(v[24] * 0.50, 0.25, 14, 75), false, 0, 0);
-                    Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], true, IntPtr.Zero) });
+                    Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], true) });
                     pressed = i;
                 }
             }
@@ -434,7 +434,7 @@ namespace WinSshGui
             {
                 for (int i = pressed - 1; i >= 0; i--)
                 {
-                    try { Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], true, IntPtr.Zero) }); }
+                    try { Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], true) }); }
                     catch (Exception) { }
                 }
                 EndTimer1ms(tb);

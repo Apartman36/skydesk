@@ -1588,6 +1588,16 @@ class TestCliV20(unittest.TestCase):
         self.assertTrue(t_off < t_sub < t_nat < t_cas, (t_off, t_sub, t_nat, t_cas))
         self.assertGreaterEqual(t_cas, 80)
 
+        # Sentence-terminator heavy text (., !, ?, \n) receives additional pause budget
+        plain_120 = "a" * 120
+        punct_120 = "a.\n" * 40
+        t_plain = self.cli.calc_action_timeout(150, human="casual", action="type", text=plain_120)
+        t_punct = self.cli.calc_action_timeout(150, human="casual", action="type", text=punct_120)
+        self.assertGreater(t_punct, t_plain + 20)
+        b_plain = self.cli.estimate_batch_timeout([{"action": "type", "text": plain_120}], human="casual")
+        b_punct = self.cli.estimate_batch_timeout([{"action": "type", "text": punct_120}], human="casual")
+        self.assertGreater(b_punct, b_plain + 20)
+
         # Batch timeout scales with top-level human and respects per-step override
         steps = [
             {"action": "click", "x": 100, "y": 200},
