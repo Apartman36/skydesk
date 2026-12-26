@@ -516,6 +516,7 @@ namespace WinSshGui
                         break;
 
                     case "click":
+                        HumanProfile clickHp = HumanInput.ParseProfile(req);
                         int clickX, clickY;
                         if (GetInt(req, "uia_index", 0) > 0)
                         {
@@ -523,12 +524,24 @@ namespace WinSshGui
                         }
                         else { clickX = GetInt(req, "x", 0); clickY = GetInt(req, "y", 0); }
                         if (!PerformPointHitCheck(clickX, clickY, req, resp)) break;
-                        Win32.MouseClick(clickX, clickY, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"));
+                        if (clickHp != null)
+                        {
+                            Win32.CheckPointTargetAccess(clickX, clickY);
+                            SplitMix64 clickRng = HumanInput.CreateRng(req);
+                            HumanInput.Approach(clickX, clickY, clickHp, ref clickRng, true);
+                            if (!PerformPointHitCheck(clickX, clickY, req, resp)) break;
+                            HumanInput.ClickAtCurrent(clickX, clickY, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"), clickHp, ref clickRng);
+                        }
+                        else
+                        {
+                            Win32.MouseClick(clickX, clickY, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"));
+                        }
                         Thread.Sleep(ClampWait(req, "wait_ms", 350));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
                     case "click_uia":
+                        HumanProfile cuiaHp = HumanInput.ParseProfile(req);
                         string uq = GetStr(req, "query", "").Trim();
                         if (string.IsNullOrEmpty(uq)) { Fail(resp, "invalid_argument", "Empty query"); break; }
                         IntPtr fgBeforeWalk = Win32.GetForegroundWindow();
@@ -562,7 +575,24 @@ namespace WinSshGui
                             if (!TryComputeCenterFromElement(matchedEl, out uiaCx, out uiaCy))
                             { Fail(resp, "element_not_found", "Missing center"); break; }
                             if (!PerformPointHitCheck(uiaCx, uiaCy, req, resp)) break;
-                            Win32.MouseClick(uiaCx, uiaCy, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"));
+                            if (cuiaHp != null)
+                            {
+                                Win32.CheckPointTargetAccess(uiaCx, uiaCy);
+                                SplitMix64 cuiaRng = HumanInput.CreateRng(req);
+                                HumanInput.Approach(uiaCx, uiaCy, cuiaHp, ref cuiaRng, true);
+                                IntPtr fgAfterFly = Win32.GetForegroundWindow();
+                                if (fgBeforeWalk != IntPtr.Zero && fgAfterFly != fgBeforeWalk && Win32.GetWindowPid(fgAfterFly) != fgBeforePid)
+                                {
+                                    Fail(resp, "stale_element", "Window changed");
+                                    break;
+                                }
+                                if (!PerformPointHitCheck(uiaCx, uiaCy, req, resp)) break;
+                                HumanInput.ClickAtCurrent(uiaCx, uiaCy, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"), cuiaHp, ref cuiaRng);
+                            }
+                            else
+                            {
+                                Win32.MouseClick(uiaCx, uiaCy, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"));
+                            }
                             Thread.Sleep(ClampWait(req, "wait_ms", 350));
                             resp["matched"] = matchedEl; if (cTimed) resp["timed_out"] = true;
                             AttachPostAction(req, resp, batchDepth);
@@ -571,28 +601,55 @@ namespace WinSshGui
                         break;
 
                     case "drag":
+                        HumanProfile dragHp = HumanInput.ParseProfile(req);
                         int dragX1, dragY1, dragX2, dragY2;
                         if (!ReqInt(req, "x1", out dragX1) || !ReqInt(req, "y1", out dragY1) ||
                             !ReqInt(req, "x2", out dragX2) || !ReqInt(req, "y2", out dragY2))
                         { Fail(resp, "invalid_argument", "drag needs x1,y1,x2,y2"); break; }
                         if (!PerformPointHitCheck(dragX1, dragY1, req, resp)) break;
-                        Win32.MouseDrag(dragX1, dragY1, dragX2, dragY2, GetInt(req, "steps", 12), GetInt(req, "step_ms", 15), GetBool(req, "right"));
+                        if (dragHp != null)
+                        {
+                            Win32.ValidatePointOnMonitor(dragX2, dragY2);
+                            Win32.CheckPointTargetAccess(dragX1, dragY1);
+                            SplitMix64 dragRng = HumanInput.CreateRng(req);
+                            HumanInput.Approach(dragX1, dragY1, dragHp, ref dragRng, false);
+                            if (!PerformPointHitCheck(dragX1, dragY1, req, resp)) break;
+                            HumanInput.DragFromCurrent(dragX1, dragY1, dragX2, dragY2, GetBool(req, "right"), dragHp, ref dragRng);
+                        }
+                        else
+                        {
+                            Win32.MouseDrag(dragX1, dragY1, dragX2, dragY2, GetInt(req, "steps", 12), GetInt(req, "step_ms", 15), GetBool(req, "right"));
+                        }
                         Thread.Sleep(ClampWait(req, "wait_ms", 250));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
                     case "scroll":
+                        HumanProfile scrollHp = HumanInput.ParseProfile(req);
                         int scrollX = GetInt(req, "x", 0), scrollY = GetInt(req, "y", 0);
                         if (!PerformPointHitCheck(scrollX, scrollY, req, resp)) break;
                         int scrollDy = GetInt(req, "delta", 0);
                         int scrollDx = GetInt(req, "delta_x", 0);
                         if (scrollDy == 0 && scrollDx == 0 && !req.ContainsKey("delta") && !req.ContainsKey("delta_x")) scrollDy = -600;
-                        Win32.MouseScroll(scrollX, scrollY, scrollDy, scrollDx);
+                        if (scrollHp != null)
+                        {
+                            Win32.CheckPointTargetAccess(scrollX, scrollY);
+                            SplitMix64 scrollRng = HumanInput.CreateRng(req);
+                            HumanInput.Approach(scrollX, scrollY, scrollHp, ref scrollRng, true);
+                            if (!PerformPointHitCheck(scrollX, scrollY, req, resp)) break;
+                            HumanInput.ScrollAtCurrent(scrollX, scrollY, scrollDy, scrollDx, scrollHp, ref scrollRng);
+                        }
+                        else
+                        {
+                            Win32.MouseScroll(scrollX, scrollY, scrollDy, scrollDx);
+                        }
                         Thread.Sleep(ClampWait(req, "wait_ms", 300));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
                     case "type":
+                        HumanProfile typeHp = HumanInput.ParseProfile(req);
+                        SplitMix64 typeRng = (typeHp != null) ? HumanInput.CreateRng(req) : new SplitMix64(0UL);
                         if (GetInt(req, "uia_index", 0) > 0)
                         {
                             int tx, ty;
@@ -602,8 +659,19 @@ namespace WinSshGui
                             string mRole = GetStr(mEl, "role", "");
                             if (!string.IsNullOrEmpty(mRole) && "|edit|document|combobox|spinner|".IndexOf("|" + mRole.ToLowerInvariant() + "|", StringComparison.Ordinal) < 0)
                                 resp["warning"] = "uia_index matched non-editable role=" + mRole;
-                            Win32.MouseClick(tx, ty, false, false, false);
-                            Thread.Sleep(60);
+                            if (typeHp != null)
+                            {
+                                Win32.CheckPointTargetAccess(tx, ty);
+                                HumanInput.Approach(tx, ty, typeHp, ref typeRng, true);
+                                if (!PerformPointHitCheck(tx, ty, req, resp)) break;
+                                HumanInput.ClickAtCurrent(tx, ty, false, false, false, typeHp, ref typeRng);
+                                HumanInput.SleepPause(typeHp, ref typeRng, false);
+                            }
+                            else
+                            {
+                                Win32.MouseClick(tx, ty, false, false, false);
+                                Thread.Sleep(60);
+                            }
                         }
                         else if (!CheckExpectProcessOnHwnd(Win32.GetForegroundWindow(), req, resp))
                         {
@@ -613,28 +681,53 @@ namespace WinSshGui
                         string typeText = GetStr(req, "text", "");
                         if (GetBool(req, "clear"))
                         {
-                            Win32.SendVkCombo(new ushort[] { 0x11, 0x41 }); Thread.Sleep(40);
-                            Win32.SendVkCombo(new ushort[] { 0x08 }); Thread.Sleep(40);
+                            if (typeHp != null)
+                            {
+                                HumanInput.SendVkCombo(new ushort[] { 0x11, 0x41 }, typeHp, ref typeRng);
+                                HumanInput.SleepPause(typeHp, ref typeRng, false);
+                                HumanInput.SendVkCombo(new ushort[] { 0x08 }, typeHp, ref typeRng);
+                                HumanInput.SleepPause(typeHp, ref typeRng, false);
+                            }
+                            else
+                            {
+                                Win32.SendVkCombo(new ushort[] { 0x11, 0x41 }); Thread.Sleep(40);
+                                Win32.SendVkCombo(new ushort[] { 0x08 }); Thread.Sleep(40);
+                            }
                         }
                         if (GetBool(req, "paste") && !string.IsNullOrEmpty(typeText))
                         {
                             int pasteDelayMs = Math.Max(50, Math.Min(1000, GetInt(req, "paste_delay_ms", 150)));
+                            if (typeHp != null) HumanInput.SleepPause(typeHp, ref typeRng, true);
                             uint seqAfterSet;
                             ClipboardSnapshot snap = StaWorker.SaveAndSetClipboard(typeText, out seqAfterSet);
-                            try { Win32.SendVkCombo(new ushort[] { 0x11, 0x56 }); Thread.Sleep(pasteDelayMs); }
+                            try
+                            {
+                                if (typeHp != null) HumanInput.SendVkCombo(new ushort[] { 0x11, 0x56 }, typeHp, ref typeRng);
+                                else Win32.SendVkCombo(new ushort[] { 0x11, 0x56 });
+                                Thread.Sleep(pasteDelayMs);
+                            }
                             finally
                             {
                                 StaWorker.RestoreClipboardIfUnchanged(snap, seqAfterSet);
                                 if (snap != null && snap.ClonedImage != null) { try { snap.ClonedImage.Dispose(); } catch (Exception) { } snap.ClonedImage = null; }
                             }
                         }
-                        else { Win32.SendUnicodeText(typeText); }
-                        if (GetBool(req, "press_enter")) { Thread.Sleep(40); Win32.SendVkCombo(new ushort[] { 0x0D }); }
+                        else
+                        {
+                            if (typeHp != null) HumanInput.TypeText(typeText, typeHp, ref typeRng);
+                            else Win32.SendUnicodeText(typeText);
+                        }
+                        if (GetBool(req, "press_enter"))
+                        {
+                            if (typeHp != null) { HumanInput.SleepPause(typeHp, ref typeRng, false); HumanInput.SendVkCombo(new ushort[] { 0x0D }, typeHp, ref typeRng); }
+                            else { Thread.Sleep(40); Win32.SendVkCombo(new ushort[] { 0x0D }); }
+                        }
                         Thread.Sleep(ClampWait(req, "wait_ms", 150));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
                     case "key":
+                        HumanProfile keyHp = HumanInput.ParseProfile(req);
                         IntPtr fgKey = Win32.GetForegroundWindow();
                         if (!CheckExpectProcessOnHwnd(fgKey, req, resp)) break;
                         Win32.CheckTargetWindowAccess(fgKey, true);
@@ -657,7 +750,15 @@ namespace WinSshGui
                             vks.Add(vk);
                         }
                         if (vks.Count == 0) throw new ArgumentException("Empty combo");
-                        Win32.SendVkCombo(vks.ToArray());
+                        if (keyHp != null)
+                        {
+                            SplitMix64 keyRng = HumanInput.CreateRng(req);
+                            HumanInput.SendVkCombo(vks.ToArray(), keyHp, ref keyRng);
+                        }
+                        else
+                        {
+                            Win32.SendVkCombo(vks.ToArray());
+                        }
                         Thread.Sleep(ClampWait(req, "wait_ms", 200));
                         AttachPostAction(req, resp, batchDepth);
                         break;
@@ -693,6 +794,9 @@ namespace WinSshGui
                         string batchExpProc = GetStr(req, "expect_process", "").Trim();
                         int batchExpPid = GetInt(req, "expect_pid", 0);
                         long batchExpHwnd = GetLong(req, "expect_hwnd", 0L);
+                        string batchHuman = HumanInput.ValidateProfileName(req);
+                        long batchSeed;
+                        bool hasBatchSeed = HumanInput.TryGetSeed(req, out batchSeed);
                         if (batchExpPid < 0 || batchExpHwnd < 0L)
                         { Fail(resp, "invalid_argument", "Invalid expect_pid/expect_hwnd"); break; }
                         int completedSteps = 0;
@@ -749,6 +853,9 @@ namespace WinSshGui
                                     if (!string.IsNullOrEmpty(batchExpProc) && !effectiveStep.ContainsKey("expect_process")) effectiveStep["expect_process"] = batchExpProc;
                                     if (batchExpPid > 0 && !effectiveStep.ContainsKey("expect_pid")) effectiveStep["expect_pid"] = batchExpPid;
                                     if (batchExpHwnd > 0L && !effectiveStep.ContainsKey("expect_hwnd")) effectiveStep["expect_hwnd"] = batchExpHwnd;
+                                    if (!string.IsNullOrEmpty(batchHuman) && !effectiveStep.ContainsKey("human")) effectiveStep["human"] = batchHuman;
+                                    if (hasBatchSeed && !effectiveStep.ContainsKey("human_seed"))
+                                        effectiveStep["human_seed"] = unchecked(batchSeed + (long)(stepIdx + 1) * unchecked((long)0x9E3779B97F4A7C15UL));
                                 }
 
                                 if (stepAct == "shutdown")

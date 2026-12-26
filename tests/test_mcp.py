@@ -70,6 +70,7 @@ class TestMcpServerV20(unittest.TestCase):
             read_only=False,
             disable_tools=set(),
             require_active_console=False,
+            human=None,
         )
 
     def tearDown(self):
@@ -845,7 +846,7 @@ class TestMcpServerV20(unittest.TestCase):
         full_compact = len(json.dumps(self.mcp.TOOLS, separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
         full_spaced = len(json.dumps(self.mcp.TOOLS)) + len(self.mcp.SERVER_INSTRUCTIONS)
         self.assertLessEqual(full_compact, 16500, f"Compact tools/list + instructions={full_compact} exceeds 16500")
-        self.assertLessEqual(full_spaced, 16500, f"Spaced tools/list + instructions={full_spaced} exceeds 16500")
+        self.assertLessEqual(full_spaced, 17500, f"Spaced tools/list + instructions={full_spaced} exceeds 17500")
 
         for t in self.mcp.TOOLS:
             for p_name, p_schema in t["inputSchema"].get("properties", {}).items():
@@ -1399,20 +1400,20 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertEqual(len(tools_full), 14)
         self.assertEqual(tools_full, self.mcp.TOOLS)
         full_chars = len(json.dumps(tools_full, separators=(",", ":"))) + len(instr_full)
-        self.assertEqual(full_chars, 15299)
+        self.assertEqual(full_chars, 15992)
         for t in tools_full:
             self.assertNotIn("target", t["inputSchema"].get("properties", {}))
             self.assertNotEqual(t["name"], "win_gui_targets")
         # Calling win_gui_targets when --targets is off fails with JSON-RPC -32602
         self.assertEqual(lines_full[2]["error"]["code"], -32602)
 
-        # Core profile also byte-identical without --targets (7,840 chars)
+        # Core profile also byte-identical without --targets (8,236 chars)
         p_core = subprocess.run([sys.executable, str(MCP_PATH), "--profile", "core"], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
         lines_core = [json.loads(l) for l in p_core.stdout.strip().splitlines()]
         tools_core = lines_core[1]["result"]["tools"]
         core_chars = len(json.dumps(tools_core, separators=(",", ":"))) + len(lines_core[0]["result"]["instructions"])
         self.assertEqual(len(tools_core), 7)
-        self.assertEqual(core_chars, 7840)
+        self.assertEqual(core_chars, 8236)
 
         # Explicitly passing target= when --targets is off fails closed with unknown_target
         cli = self.mcp._get_cli_module()
@@ -2157,11 +2158,107 @@ class TestMcpServerV20(unittest.TestCase):
     def test_v4_exact_mcp_schema_char_budget_preserved(self):
         self.mcp.configure_runtime(profile="full", recipes=False, targets="", read_only=False, disable_tools=set())
         full_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
-        self.assertEqual(full_chars, 15299)
+        self.assertEqual(full_chars, 15992)
 
         self.mcp.configure_runtime(profile="core", recipes=False, targets="", read_only=False, disable_tools=set())
         core_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
-        self.assertEqual(core_chars, 7840)
+        self.assertEqual(core_chars, 8236)
+
+    def test_human_param_schema_defaults_overrides_validation_and_timeouts(self):
+        expected_human_tools = {
+            "win_gui_click",
+            "win_gui_click_uia",
+            "win_gui_drag",
+            "win_gui_scroll",
+            "win_gui_type",
+            "win_gui_key",
+            "win_gui_batch",
+        }
+        actual_human_tools = set()
+        for t in self.mcp.TOOLS:
+            props = t["inputSchema"].get("properties", {})
+            if "human" in props:
+                actual_human_tools.add(t["name"])
+                self.assertEqual(props["human"]["type"], "string")
+                self.assertEqual(props["human"]["enum"], ["off", "subtle", "natural", "casual"])
+                self.assertTrue(props["human"].get("description"))
+        self.assertEqual(actual_human_tools, expected_human_tools)
+
+        # CLI flag parsing on MCP server
+        ns = self.mcp.build_arg_parser().parse_args(["--local", "--human", "natural"])
+        self.assertEqual(ns.human, "natural")
+
+        cli = self.mcp._get_cli_module()
+        # Per-call override forwards 'human' and scales timeouts on all 7 input tools
+        call_cases = [
+            ("win_gui_click", {"x": 100, "y": 200}),
+            ("win_gui_click_uia", {"query": "Save"}),
+            ("win_gui_drag", {"x1": 10, "y1": 20, "x2": 300, "y2": 400}),
+            ("win_gui_scroll", {"x": 50, "y": 60, "delta": -600}),
+            ("win_gui_type", {"text": "Hello world! " * 20}),
+            ("win_gui_key", {"combo": "Ctrl+S"}),
+            ("win_gui_batch", {"steps": [{"action": "type", "text": "abc" * 50}]}),
+        ]
+        for tool_name, base_args in call_cases:
+            with self.subTest(tool=tool_name):
+                captured = []
+
+                def fake_send(_cfg, payload, retry_autostart=True, timeout=20):
+                    captured.append((dict(payload), timeout))
+                    return {"ok": True, "action": payload["action"]}
+
+                with mock.patch.object(cli, "send_request", side_effect=fake_send):
+                    ok_off, _ = self.mcp.dispatch_tool(tool_name, dict(base_args))
+                    args_h = dict(base_args)
+                    args_h["human"] = "casual"
+                    ok_h, _ = self.mcp.dispatch_tool(tool_name, args_h)
+                self.assertTrue(ok_off and ok_h)
+                self.assertNotIn("human", captured[0][0])
+                self.assertEqual(captured[1][0]["human"], "casual")
+                if tool_name in ("win_gui_type", "win_gui_batch"):
+                    self.assertGreater(captured[1][1], captured[0][1])
+
+        # Server default (--human via configure_runtime) + env WIN_SSH_GUI_HUMAN + per-call 'off' override
+        with mock.patch.dict(os.environ, {"WIN_SSH_GUI_HUMAN": "subtle"}, clear=False):
+            sent = []
+            with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+                ok1, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+                ok2, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20, "human": "off"})
+            self.assertTrue(ok1 and ok2)
+            self.assertEqual(sent[0]["human"], "subtle")
+            self.assertNotIn("human", sent[1])
+
+            # Explicit configure_runtime(human="off") overrides WIN_SSH_GUI_HUMAN
+            self.mcp.configure_runtime(human="off")
+            sent2 = []
+            with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent2.append(dict(p)), {"ok": True})[1]):
+                ok3, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+            self.assertTrue(ok3)
+            self.assertNotIn("human", sent2[0])
+
+            # Explicit configure_runtime(human="natural") sets default for all calls
+            self.mcp.configure_runtime(human="natural")
+            sent3 = []
+            with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent3.append(dict(p)), {"ok": True})[1]):
+                ok4, _ = self.mcp.dispatch_tool("win_gui_key", {"combo": "Enter"})
+            self.assertTrue(ok4)
+            self.assertEqual(sent3[0]["human"], "natural")
+
+        # Strict validation rejects bad human values on tool call, batch step, configure_runtime, and env
+        self.mcp.configure_runtime(human=None)
+        with self.assertRaises(ValueError):
+            self.mcp.configure_runtime(human="turbo")
+        for tool_name, bad_args in (
+            ("win_gui_click", {"x": 1, "y": 2, "human": "turbo"}),
+            ("win_gui_click", {"x": 1, "y": 2, "human": ""}),
+            ("win_gui_click", {"x": 1, "y": 2, "human": True}),
+            ("win_gui_type", {"text": "hi", "human": 123}),
+            ("win_gui_batch", {"steps": [{"action": "click", "x": 1, "y": 2, "human": "bogus"}]}),
+        ):
+            with self.subTest(bad_human=bad_args):
+                ok_b, blocks = self.mcp.dispatch_tool(tool_name, bad_args)
+                self.assertFalse(ok_b)
+                self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
 
     def test_v4_concurrent_distinct_targets_overlap_in_wall_clock(self):
         tok_a = "a" * 48

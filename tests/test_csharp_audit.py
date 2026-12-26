@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WINDOWS_DIR = REPO_ROOT / "windows"
 EXPECTED_CS_FILES = (
     "CaptureAndSoM.cs",
+    "HumanInput.cs",
     "InputSend.cs",
     "Program.cs",
     "ProtocolAuth.cs",
@@ -811,6 +812,78 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn('resp["open_windows"] = OpenWins();', m_focus.group(1))
         self.assertIn('else if (aex.ErrorCode == "window_not_found") { resp["open_windows"] = OpenWins(); }', self.src)
         self.assertIn("Win32.EnumerateTopLevelWindows(null, 5, true)", self.src)
+
+    def test_human_input_csharp5_formulas_and_safety_invariants(self):
+        human_src = self.cs_files["HumanInput.cs"]
+        prog_src = self.cs_files["Program.cs"]
+        auth_src = self.cs_files["ProtocolAuth.cs"]
+
+        # Profiles, SplitMix64, Box-Muller, Peekaboo cubic Bezier, Min-Jerk, jitter, timers
+        for tok in (
+            '"subtle"',
+            '"natural"',
+            '"casual"',
+            "110, 45, 0.18, 120, 650",
+            "260, 85, 0.40, 280, 1500",
+            "340, 110, 0.55, 380, 2100",
+            "0x9E3779B97F4A7C15UL",
+            "0xBF58476D1CE4E5B9UL",
+            "0x94D049BB133111EBUL",
+            "Math.Sqrt(-2.0 * Math.Log(",
+            "Math.Exp(sigma * NextGaussian())",
+            "0.28 * dx",
+            "0.22 * arc",
+            "10.0 + t * (-15.0 + 6.0 * t)",
+            "Math.Sin(Math.PI * u)",
+            '[DllImport("winmm.dll")]',
+            "timeBeginPeriod(1u)",
+            "timeEndPeriod(1u)",
+            "GetDoubleClickTime()",
+            "Math.Min(170.0, 0.5 * sysDbl)",
+            "0xC001u",
+            "IntPtr.Zero",
+            "Win32.SendInputsChecked",
+            "Win32.CheckCursorNotInterrupted",
+            "MoveCursor(x2, y2, p, ref rng, false, v[20])",
+        ):
+            with self.subTest(human_tok=tok):
+                self.assertIn(tok, human_src)
+
+        # Guaranteed release in finally on click, drag, and key combo
+        for method in ("ClickAtCurrent", "DragFromCurrent", "SendVkCombo", "SendSingleKeyWithDwell"):
+            m = re.search(rf'(?:public|private) static void {method}\([^)]+\)\s*\{{(.*?)\n        \}}', human_src, re.DOTALL)
+            self.assertIsNotNone(m, f"Missing {method}")
+            self.assertIn("finally", m.group(1), f"{method} missing finally release guard")
+
+        # Program.cs re-runs PerformPointHitCheck after HumanInput.Approach before mouseDown
+        for case_name, next_case in (
+            ("click", "click_uia"),
+            ("click_uia", "drag"),
+            ("drag", "scroll"),
+            ("scroll", "type"),
+            ("type", "key"),
+        ):
+            m_case = re.search(rf'case "{case_name}":(.*?)case "{next_case}":', prog_src, re.DOTALL)
+            self.assertIsNotNone(m_case, f"Missing case {case_name}")
+            body = m_case.group(1)
+            app_idx = body.find("HumanInput.Approach(")
+            self.assertGreaterEqual(app_idx, 0, f"case {case_name} missing HumanInput.Approach")
+            recheck_idx = body.find("PerformPointHitCheck(", app_idx)
+            self.assertGreater(recheck_idx, app_idx, f"case {case_name} must re-run PerformPointHitCheck after cursor flight")
+
+        # Batch propagates top-level human profile & extended ReqDedupCache wait timeout
+        self.assertIn("string batchHuman = HumanInput.ValidateProfileName(req);", prog_src)
+        self.assertIn("DEDUP_WAIT_MS = 300000;", auth_src)
+        self.assertIn("inFlight.Done.Wait(DEDUP_WAIT_MS)", auth_src)
+
+        # Neutral documentation exists and documents OS SendInput / LLMHF_INJECTED limitations
+        doc_path = REPO_ROOT / "docs" / "HUMAN_INPUT.md"
+        self.assertTrue(doc_path.is_file(), "Missing docs/HUMAN_INPUT.md")
+        doc_txt = doc_path.read_text(encoding="utf-8")
+        for tok in ("LLMHF_INJECTED", "SendInput", "WIN_SSH_GUI_HUMAN", "subtle", "natural", "casual"):
+            self.assertIn(tok, doc_txt)
+        for forbidden in ("anti-detect", "bypass detection", "stealth mode", "evade bot"):
+            self.assertNotIn(forbidden, doc_txt.lower())
 
 
 if __name__ == "__main__":

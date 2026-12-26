@@ -26,6 +26,7 @@ from .schemas import (
     BATCH_ACTION_TO_TOOL,
     CORE_PROFILE_TOOLS,
     ERROR_HINTS,
+    HUMAN_PROFILES,
     KNOWN_TOOL_NAMES,
     READ_ONLY_TOOLS,
     RECIPE_TOOL,
@@ -103,6 +104,7 @@ _RUNTIME_OPTS = {
     "read_only": None,
     "disable_tools": None,
     "require_active_console": None,
+    "human": None,
 }
 
 _CONFIG_ENV_KEYS = (
@@ -123,6 +125,7 @@ _CONFIG_ENV_KEYS = (
     "WIN_SSH_GUI_TOKEN_NAME",
     "WIN_SSH_GUI_TOKEN_CACHE",
     "WIN_SSH_GUI_CONTROL_PERSIST",
+    "WIN_SSH_GUI_HUMAN",
 )
 
 _AUTO_INIT_NEVER_CODES = frozenset({
@@ -194,6 +197,7 @@ def configure_runtime(
     recipes=None,
     recipes_dir: str = "",
     targets=None,
+    human=None,
 ) -> None:
     _RUNTIME_OPTS["local"] = bool(local) if local is not None else None
     _RUNTIME_OPTS["allow_v1_fallback"] = bool(allow_v1_fallback) if allow_v1_fallback is not None else None
@@ -220,6 +224,15 @@ def configure_runtime(
     else:
         _RUNTIME_OPTS["disable_tools"] = None
     _RUNTIME_OPTS["require_active_console"] = bool(require_active_console) if require_active_console is not None else None
+    if human is not None:
+        if not isinstance(human, str):
+            raise ValueError(f"Invalid human profile: {human!r} (expected one of: {', '.join(HUMAN_PROFILES)})")
+        h_val = human.strip().lower()
+        if h_val not in HUMAN_PROFILES:
+            raise ValueError(f"Invalid human profile: {human!r} (expected one of: {', '.join(HUMAN_PROFILES)})")
+        _RUNTIME_OPTS["human"] = h_val
+    else:
+        _RUNTIME_OPTS["human"] = None
 
     if targets is False or targets == "":
         eff_targets = ""
@@ -385,6 +398,7 @@ def _get_cached_config(cli) -> dict:
         _RUNTIME_OPTS.get("gui_port"),
         _RUNTIME_OPTS.get("local_dir") or "",
         _RUNTIME_OPTS.get("token_file") or "",
+        _RUNTIME_OPTS.get("human"),
         env_sig,
     )
     with _CFG_CACHE_LOCK:
@@ -490,6 +504,36 @@ def _apply_guard_args(payload: dict, a: dict) -> dict:
     if req_active:
         payload["require_active_console"] = True
     return payload
+
+
+def _resolve_human_arg(a: dict, cfg: dict = None) -> str:
+    if "human" in a and a["human"] is not None:
+        raw = _as_str(a, "human").strip().lower()
+        if raw not in HUMAN_PROFILES:
+            raise ValueError(f"Invalid human profile: {a['human']!r} (expected one of: {', '.join(HUMAN_PROFILES)})")
+        return raw
+    opt = _RUNTIME_OPTS.get("human")
+    if opt is not None:
+        return opt
+    env_raw = os.environ.get("WIN_SSH_GUI_HUMAN", "").strip().lower()
+    if env_raw:
+        if env_raw not in HUMAN_PROFILES:
+            raise ValueError(f"Invalid WIN_SSH_GUI_HUMAN: {env_raw!r} (expected one of: {', '.join(HUMAN_PROFILES)})")
+        return env_raw
+    if isinstance(cfg, dict) and cfg.get("human"):
+        cfg_h = str(cfg.get("human")).strip().lower()
+        if cfg_h in HUMAN_PROFILES:
+            return cfg_h
+    return "off"
+
+
+def _apply_human_arg(payload: dict, a: dict, cfg: dict = None) -> str:
+    eff = _resolve_human_arg(a, cfg)
+    if eff != "off":
+        payload["human"] = eff
+    if "human_seed" in a and a["human_seed"] is not None:
+        payload["human_seed"] = _as_int(a, "human_seed")
+    return eff
 
 
 def _apply_target_guard_args(payload: dict, a: dict) -> dict:
@@ -839,6 +883,10 @@ def _validate_batch_steps_policy(steps, *, max_steps: int = 100):
                 "tool_disabled",
                 "Batch step 'click_uia' with uia_index blocked because win_gui_click is disabled by server policy",
             )
+        if "human" in st and st["human"] is not None:
+            raw_sh = st["human"]
+            if not isinstance(raw_sh, str) or raw_sh.strip().lower() not in HUMAN_PROFILES:
+                raise ValueError(f"batch step {idx} invalid human profile: {raw_sh!r}")
     return None
 
 
@@ -918,7 +966,8 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
 
             cli = _get_cli_module()
             cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
-            timeout = cli.estimate_batch_timeout(resolved_steps)
+            eff_h = _apply_human_arg(payload, a, cfg)
+            timeout = cli.estimate_batch_timeout(resolved_steps, human=eff_h)
             target_client = _get_target_client(cli, target_name) if target_name is not None else None
             try:
                 resp = _send_to_target(
@@ -1195,10 +1244,11 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                     payload["y"] = cy
                 _apply_post_shot_args(payload, a, target=target_name)
                 _apply_guard_args(payload, a)
+                eff_h = _apply_human_arg(payload, a, cfg)
                 shot_active_win = bool(payload.get("shot_active_window"))
                 if shot_layout and "expected_layout_hash" not in payload:
                     payload["expected_layout_hash"] = shot_layout
-                timeout = cli.calc_action_timeout(wait_ms)
+                timeout = cli.calc_action_timeout(wait_ms, human=eff_h, action="click")
             elif name == "win_gui_click_uia":
                 expected_str, req_active = _extract_guard_args(a)
                 want_shot = _as_bool(a, "want_shot", default=False)
@@ -1213,6 +1263,8 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 exp_hwnd = _as_int(a, "expect_hwnd", default=0)
                 if exp_pid < 0 or exp_hwnd < 0:
                     raise ValueError("expect_pid and expect_hwnd must be >= 0")
+                cuia_human = _resolve_human_arg(a, cfg)
+                cuia_seed = _as_int(a, "human_seed") if ("human_seed" in a and a["human_seed"] is not None) else None
                 cuia_shot_active = _resolve_shot_active_window(a, target=target_name) if want_shot else _as_bool(a, "shot_active_window", default=False)
                 cuia_kw = dict(
                     query=_as_str(a, "query", required=True),
@@ -1235,6 +1287,8 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                     shot_annotate=shot_annotate,
                     expected_layout_hash=expected_str,
                     require_active_console=req_active,
+                    human=cuia_human,
+                    human_seed=cuia_seed,
                 )
                 try:
                     if target_client is not None:
@@ -1283,11 +1337,12 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 _apply_target_guard_args(payload, a)
                 _apply_post_shot_args(payload, a, target=target_name)
                 _apply_guard_args(payload, a)
+                eff_h = _apply_human_arg(payload, a, cfg)
                 shot_active_win = bool(payload.get("shot_active_window"))
                 if shot_layout and "expected_layout_hash" not in payload:
                     payload["expected_layout_hash"] = shot_layout
-                drag_ms = max(2, min(100, steps)) * max(5, min(200, step_ms)) + 250
-                timeout = cli.calc_action_timeout(wait_ms, extra_ms=drag_ms)
+                drag_ms = (max(2, min(100, steps)) * max(5, min(200, step_ms)) + 250) if eff_h == "off" else 0
+                timeout = cli.calc_action_timeout(wait_ms, extra_ms=drag_ms, human=eff_h, action="drag")
             elif name == "win_gui_scroll":
                 coord_space_val = _parse_coord_space(a)
                 wait_ms = _as_int(a, "wait_ms", default=300)
@@ -1311,10 +1366,11 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 _apply_target_guard_args(payload, a)
                 _apply_post_shot_args(payload, a, target=target_name)
                 _apply_guard_args(payload, a)
+                eff_h = _apply_human_arg(payload, a, cfg)
                 shot_active_win = bool(payload.get("shot_active_window"))
                 if shot_layout and "expected_layout_hash" not in payload:
                     payload["expected_layout_hash"] = shot_layout
-                timeout = cli.calc_action_timeout(wait_ms)
+                timeout = cli.calc_action_timeout(wait_ms, human=eff_h, action="scroll", delta=delta, delta_x=delta_x)
             elif name == "win_gui_type":
                 txt = _as_str(a, "text", required=True)
                 wait_ms = _as_int(a, "wait_ms", default=150)
@@ -1350,19 +1406,39 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 _apply_target_guard_args(payload, a)
                 _apply_post_shot_args(payload, a, target=target_name)
                 _apply_guard_args(payload, a)
+                eff_h = _apply_human_arg(payload, a, cfg)
                 shot_active_win = bool(payload.get("shot_active_window"))
                 if paste:
-                    timeout = cli.calc_action_timeout(wait_ms, extra_ms=min(1000, max(50, paste_delay)) + 200)
+                    timeout = cli.calc_action_timeout(
+                        wait_ms,
+                        extra_ms=min(1000, max(50, paste_delay)) + 200,
+                        human=eff_h,
+                        action="type",
+                        paste=True,
+                        uia_index=uia_idx,
+                        clear=bool(payload.get("clear")),
+                        press_enter=bool(payload.get("press_enter")),
+                    )
                 else:
-                    timeout = cli.calc_action_timeout(wait_ms, extra_ms=len(txt) * 5 + 200)
+                    timeout = cli.calc_action_timeout(
+                        wait_ms,
+                        extra_ms=(len(txt) * 5 + 200) if eff_h == "off" else 0,
+                        human=eff_h,
+                        action="type",
+                        text_len=len(txt),
+                        uia_index=uia_idx,
+                        clear=bool(payload.get("clear")),
+                        press_enter=bool(payload.get("press_enter")),
+                    )
             elif name == "win_gui_key":
                 wait_ms = _as_int(a, "wait_ms", default=200)
                 payload = {"action": "key", "combo": _as_str(a, "combo", required=True), "wait_ms": wait_ms}
                 _apply_target_guard_args(payload, a)
                 _apply_post_shot_args(payload, a, target=target_name)
                 _apply_guard_args(payload, a)
+                eff_h = _apply_human_arg(payload, a, cfg)
                 shot_active_win = bool(payload.get("shot_active_window"))
-                timeout = cli.calc_action_timeout(wait_ms)
+                timeout = cli.calc_action_timeout(wait_ms, human=eff_h, action="key")
             elif name == "win_gui_clipboard":
                 mode = _as_str(a, "mode", required=True).strip().lower()
                 if mode not in ("get", "set"):
@@ -1381,10 +1457,11 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 _apply_target_guard_args(payload, a)
                 _apply_post_shot_args(payload, a, target=target_name)
                 _apply_guard_args(payload, a)
+                eff_h = _apply_human_arg(payload, a, cfg)
                 shot_active_win = _batch_result_shot_active_window(resolved_steps, payload)
                 if shot_layout and "expected_layout_hash" not in payload:
                     payload["expected_layout_hash"] = shot_layout
-                timeout = cli.estimate_batch_timeout(resolved_steps)
+                timeout = cli.estimate_batch_timeout(resolved_steps, human=eff_h)
             else:
                 return _error_block("invalid_argument", f"Unknown tool: {name}")
 

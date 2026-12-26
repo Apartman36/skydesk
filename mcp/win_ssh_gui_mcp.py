@@ -23,6 +23,7 @@ from win_ssh_gui.mcp import uia_cache as _uia_cache  # noqa: E402
 from win_ssh_gui.mcp import (  # noqa: E402, F401
     CORE_PROFILE_TOOLS,
     ERROR_HINTS,
+    HUMAN_PROFILES,
     MAX_MCP_LINE_BYTES,
     READ_ONLY_TOOLS,
     RECIPE_TOOL,

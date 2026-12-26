@@ -601,8 +601,9 @@ class TestCliV20(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(scp_cmds[0][-1], "user@127.0.0.1:.ssh/sub/win-ssh-gui-src/")
             cs_uploaded = [Path(arg).name for arg in scp_cmds[0] if isinstance(arg, str) and arg.endswith(".cs")]
-            self.assertEqual(len(cs_uploaded), 6)
+            self.assertEqual(len(cs_uploaded), 7)
             self.assertIn("Program.cs", cs_uploaded)
+            self.assertIn("HumanInput.cs", cs_uploaded)
 
     def test_dynamic_timeouts_and_empty_click_uia_query_rejected(self):
         # estimate_batch_timeout clamps wait_ms to 15000 and includes uia/click_uia timeout_ms
@@ -1508,6 +1509,104 @@ class TestCliV20(unittest.TestCase):
                     # Alternating targets must NOT tear down each other's persistent connections
                     self.assertEqual(srv_a.accept_count, 1)
                     self.assertEqual(srv_b.accept_count, 1)
+
+    def test_human_flag_env_config_precedence_and_payload_forwarding(self):
+        # Default 'off' omits 'human' from all input actions for 100% backward compat
+        for argv in (
+            ["click", "100", "200"],
+            ["click-uia", "Save"],
+            ["drag", "10", "20", "300", "400"],
+            ["scroll", "500", "500", "-240"],
+            ["type", "hello"],
+            ["key", "Ctrl+S"],
+            ["batch", '[{"action":"click","x":10,"y":20}]'],
+        ):
+            with self.subTest(default_off=argv[0]):
+                rc, sent, _ = self._run_cli_with_mock(argv)
+                self.assertEqual(rc, 0)
+                self.assertNotIn("human", sent[0])
+
+        # --human before OR after subcommand + --human-seed forwarded on all 7 input commands
+        for argv in (
+            ["--human", "natural", "--human-seed", "42", "click", "100", "200"],
+            ["click", "100", "200", "--human", "subtle", "--human-seed", "7"],
+            ["click-uia", "Save", "--human", "natural"],
+            ["drag", "10", "20", "300", "400", "--human", "casual"],
+            ["scroll", "500", "500", "-240", "--human", "subtle"],
+            ["type", "hello", "--human", "natural"],
+            ["key", "Ctrl+S", "--human", "casual"],
+            ["batch", '[{"action":"click","x":10,"y":20}]', "--human", "natural"],
+        ):
+            with self.subTest(argv=argv):
+                rc, sent, _ = self._run_cli_with_mock(argv)
+                self.assertEqual(rc, 0)
+                self.assertIn(sent[0]["human"], ("subtle", "natural", "casual"))
+                if "--human-seed" in argv:
+                    self.assertIn("human_seed", sent[0])
+
+        # Precedence: CLI --human > WIN_SSH_GUI_HUMAN > config file 'human' > 'off'
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_p = Path(tmpdir) / "cfg.json"
+            cfg_p.write_text(json.dumps({"host": "user@127.0.0.1", "human": "subtle"}), encoding="utf-8")
+            rc_cfg, sent_cfg, _ = self._run_cli_with_mock(["click", "1", "2"], extra_prefix=["--config", str(cfg_p)])
+            self.assertEqual(rc_cfg, 0)
+            self.assertEqual(sent_cfg[0]["human"], "subtle")
+
+            with mock.patch.dict(os.environ, {"WIN_SSH_GUI_HUMAN": "natural"}, clear=False):
+                rc_env, sent_env, _ = self._run_cli_with_mock(["click", "1", "2"], extra_prefix=["--config", str(cfg_p)])
+                self.assertEqual(rc_env, 0)
+                self.assertEqual(sent_env[0]["human"], "natural")
+
+                # Explicit --human off overrides env and config
+                rc_off, sent_off, _ = self._run_cli_with_mock(["click", "1", "2", "--human", "off"], extra_prefix=["--config", str(cfg_p)])
+                self.assertEqual(rc_off, 0)
+                self.assertNotIn("human", sent_off[0])
+
+            # Invalid env value fails cleanly with rc=2
+            with mock.patch.dict(os.environ, {"WIN_SSH_GUI_HUMAN": "turbo"}, clear=False):
+                rc_bad, sent_bad, out_bad = self._run_cli_with_mock(["click", "1", "2"], extra_prefix=["--config", "/nonexistent/cfg.json"])
+                self.assertEqual(rc_bad, 2)
+                self.assertEqual(sent_bad, [])
+                self.assertFalse(out_bad["ok"])
+
+        # mcp-config propagates non-off --human
+        cfg_h = self.cli.load_default_config("/nonexistent/config.json", local=True, human="natural")
+        mcfg = self.cli.build_mcp_config_data(cfg_h)
+        self.assertIn("--human", mcfg["clients"]["claude"]["config"]["mcpServers"]["win-ssh-gui"]["args"])
+        self.assertIn("natural", mcfg["clients"]["claude"]["config"]["mcpServers"]["win-ssh-gui"]["args"])
+
+    def test_human_timeout_math_scales_actions_and_batches(self):
+        # Fast mode ('off') matches existing exact behavior
+        self.assertEqual(self.cli.calc_action_timeout(350), 20)
+        self.assertEqual(self.cli.calc_action_timeout(350, human="off", action="click"), 20)
+
+        # Long typing scales strictly: off < subtle < natural < casual
+        t_off = self.cli.calc_action_timeout(150, extra_ms=200 * 5 + 200, human="off", action="type", text_len=200)
+        t_sub = self.cli.calc_action_timeout(150, human="subtle", action="type", text_len=200)
+        t_nat = self.cli.calc_action_timeout(150, human="natural", action="type", text_len=200)
+        t_cas = self.cli.calc_action_timeout(150, human="casual", action="type", text_len=200)
+        self.assertTrue(t_off < t_sub < t_nat < t_cas, (t_off, t_sub, t_nat, t_cas))
+        self.assertGreaterEqual(t_cas, 80)
+
+        # Batch timeout scales with top-level human and respects per-step override
+        steps = [
+            {"action": "click", "x": 100, "y": 200},
+            {"action": "type", "text": "a" * 150},
+            {"action": "drag", "x1": 10, "y1": 10, "x2": 500, "y2": 500},
+        ]
+        b_off = self.cli.estimate_batch_timeout(steps, human="off")
+        b_nat = self.cli.estimate_batch_timeout(steps, human="natural")
+        b_cas = self.cli.estimate_batch_timeout(steps, human="casual")
+        self.assertTrue(b_off < b_nat < b_cas, (b_off, b_nat, b_cas))
+
+        # Per-step override 'off' reduces batch timeout compared to all-casual
+        steps_override = [
+            {"action": "click", "x": 100, "y": 200},
+            {"action": "type", "text": "a" * 150, "human": "off"},
+            {"action": "drag", "x1": 10, "y1": 10, "x2": 500, "y2": 500},
+        ]
+        b_ovr = self.cli.estimate_batch_timeout(steps_override, human="casual")
+        self.assertLess(b_ovr, b_cas)
 
 
 if __name__ == "__main__":

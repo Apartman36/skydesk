@@ -360,7 +360,7 @@ namespace WinSshGui
             Clipboard.SetDataObject(dobj, true, 5, 25);
         }
 
-        private static void SendInputsChecked(INPUT[] inputs)
+        internal static void SendInputsChecked(INPUT[] inputs)
         {
             if (inputs == null || inputs.Length == 0) return;
             uint expected = (uint)inputs.Length;
@@ -369,11 +369,16 @@ namespace WinSshGui
                 throw new AgentException("input_blocked", "SendInput blocked", (int)sent, (int)expected);
         }
 
-        private static INPUT MakeMouseInput(int dx, int dy, uint f, uint md)
+        internal static INPUT MakeMouseInput(int dx, int dy, uint f, uint md, IntPtr extra)
         {
             INPUT i = new INPUT();
-            i.type = 0; i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.dwFlags = f; i.u.mi.mouseData = md; i.u.mi.dwExtraInfo = ExtraInfoTag;
+            i.type = 0; i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.dwFlags = f; i.u.mi.mouseData = md; i.u.mi.dwExtraInfo = extra;
             return i;
+        }
+
+        private static INPUT MakeMouseInput(int dx, int dy, uint f, uint md)
+        {
+            return MakeMouseInput(dx, dy, f, md, ExtraInfoTag);
         }
 
         private static void SendMouseEvent(uint f, uint md)
@@ -381,7 +386,7 @@ namespace WinSshGui
             SendInputsChecked(new INPUT[] { MakeMouseInput(0, 0, f, md) });
         }
 
-        private static void SetCursorChecked(int x, int y)
+        internal static void SetCursorChecked(int x, int y)
         {
             if (!SetCursorPos(x, y))
                 throw new AgentException("input_blocked", "SetCursorPos failed", 0, 1);
@@ -463,7 +468,7 @@ namespace WinSshGui
             if (deltaX != 0) SendMouseEvent(0x01000u, unchecked((uint)deltaX));
         }
 
-        private static INPUT MakeVkInput(ushort vk, bool keyUp)
+        internal static INPUT MakeVkInput(ushort vk, bool keyUp, IntPtr extra)
         {
             uint ext = Array.IndexOf(ExtendedVks, vk) >= 0 ? 0x0001u : 0u;
             ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFF);
@@ -472,18 +477,28 @@ namespace WinSshGui
             inp.u.ki.wVk = vk;
             inp.u.ki.wScan = scan;
             inp.u.ki.dwFlags = ext | (keyUp ? 0x0002u : 0u);
-            inp.u.ki.dwExtraInfo = ExtraInfoTag;
+            inp.u.ki.dwExtraInfo = extra;
             return inp;
         }
 
-        private static INPUT MakeUnicodeInput(char c, bool keyUp)
+        private static INPUT MakeVkInput(ushort vk, bool keyUp)
+        {
+            return MakeVkInput(vk, keyUp, ExtraInfoTag);
+        }
+
+        internal static INPUT MakeUnicodeInput(char c, bool keyUp, IntPtr extra)
         {
             INPUT inp = new INPUT();
             inp.type = 1;
             inp.u.ki.wScan = (ushort)c;
             inp.u.ki.dwFlags = 0x0004u | (keyUp ? 0x0002u : 0u);
-            inp.u.ki.dwExtraInfo = ExtraInfoTag;
+            inp.u.ki.dwExtraInfo = extra;
             return inp;
+        }
+
+        private static INPUT MakeUnicodeInput(char c, bool keyUp)
+        {
+            return MakeUnicodeInput(c, keyUp, ExtraInfoTag);
         }
 
         private static void FlushInputBatch(List<INPUT> b, IntPtr syncHwnd, bool sl)

@@ -16,7 +16,7 @@ from .handlers import (
     dispatch_tool,
     get_active_tools,
 )
-from .schemas import SERVER_INSTRUCTIONS, SUPPORTED_PROTOCOL_VERSIONS, VERSION
+from .schemas import HUMAN_PROFILES, SERVER_INSTRUCTIONS, SUPPORTED_PROTOCOL_VERSIONS, VERSION
 from .targets import _TARGETS_STATE, _is_targets_enabled, close_target_clients
 
 MAX_MCP_LINE_BYTES = 4 * 1024 * 1024
@@ -95,6 +95,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--read-only", action="store_true", default=None, help="Expose only read-only tools (ping, status, shot, uia, wait_for)")
     p.add_argument("--disable-tools", default="", help="Comma-separated list of MCP tool names to disable")
     p.add_argument("--require-active-console", action="store_true", default=None, help="Enforce require_active_console=true on all mutating tools")
+    p.add_argument("--human", choices=HUMAN_PROFILES, default=None, help="Optional experimental human-like input pacing default (off|subtle|natural|casual; or WIN_SSH_GUI_HUMAN)")
     return p
 
 
@@ -120,6 +121,7 @@ def main(argv=None) -> None:
             read_only=args.read_only,
             disable_tools=args.disable_tools if args.disable_tools else None,
             require_active_console=args.require_active_console,
+            human=args.human,
         )
     except (ValueError, OSError) as exc:
         sys.stderr.write(f"error: {exc}\n")

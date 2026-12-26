@@ -34,6 +34,12 @@ DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
+HUMAN_PROFILES = ("off", "subtle", "natural", "casual")
+_HUMAN_TIMEOUT_PARAMS = {
+    "subtle": {"mouse": 1500, "drag": 2200, "key": 350, "char": 150, "scroll": 80, "paste": 1000},
+    "natural": {"mouse": 2500, "drag": 4500, "key": 600, "char": 240, "scroll": 150, "paste": 1800},
+    "casual": {"mouse": 3500, "drag": 6500, "key": 900, "char": 360, "scroll": 210, "paste": 2600},
+}
 _FALLBACK_SOCK_DIR = None
 _AUTO_INIT_LOCK = threading.Lock()
 _AUTO_INIT_DONE = set()
@@ -85,6 +91,61 @@ def _parse_bool(val, default: bool = False) -> bool:
     if isinstance(val, bool):
         return val
     return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
+def normalize_human_profile(val, default: str = "off") -> str:
+    if val is None:
+        return default
+    if not isinstance(val, str):
+        raise ValueError(f"Invalid human profile: {val!r} (expected one of: {', '.join(HUMAN_PROFILES)})")
+    s = val.strip().lower()
+    if not s:
+        return default
+    if s not in HUMAN_PROFILES:
+        raise ValueError(f"Invalid human profile: {val!r} (expected one of: {', '.join(HUMAN_PROFILES)})")
+    return s
+
+
+def estimate_human_extra_ms(
+    action: str,
+    human: str = "off",
+    *,
+    text_len: int = 0,
+    paste: bool = False,
+    delta: int = 0,
+    delta_x: int = 0,
+    uia_index: int = 0,
+    clear: bool = False,
+    press_enter: bool = False,
+) -> int:
+    prof = normalize_human_profile(human, default="off")
+    if prof == "off":
+        return 0
+    params = _HUMAN_TIMEOUT_PARAMS[prof]
+    act = str(action or "").strip().lower()
+    if act in ("", "click", "click_uia"):
+        return params["mouse"]
+    if act == "drag":
+        return params["drag"]
+    if act == "scroll":
+        dy = abs(_safe_int(delta, 0))
+        dx = abs(_safe_int(delta_x, 0))
+        if dy == 0 and dx == 0:
+            dy = 600
+        notches = min(20, (dy + 119) // 120) + min(20, (dx + 119) // 120)
+        return params["mouse"] + notches * params["scroll"]
+    if act == "key":
+        return params["key"]
+    if act == "type":
+        extra = (params["mouse"] if _safe_int(uia_index, 0) > 0 else 0)
+        if clear:
+            extra += params["key"] * 2 + 300
+        if press_enter:
+            extra += params["key"] + 250
+        if paste:
+            return extra + params["paste"]
+        return extra + max(0, int(text_len)) * params["char"] + 500
+    return 0
 
 
 def _hmac_hex(secret: str, message: str) -> str:
@@ -203,6 +264,7 @@ def validate_config(cfg: dict) -> dict:
         cfg["ssh_port"] = ssh_port
         if not SAFE_RELDIR_RE.match(cfg["remote_dir"]) or ".." in cfg["remote_dir"] or cfg["remote_dir"].startswith(("/", "\\")):
             raise ValueError(f"Unsafe remote_dir: {cfg['remote_dir']!r}")
+    cfg["human"] = normalize_human_profile(cfg.get("human"), default="off")
     return cfg
 
 
@@ -286,6 +348,7 @@ def load_config(args) -> dict:
         "token_name": token_name,
         "token_cache": token_cache,
         "control_persist": str(pick(None, "WIN_SSH_GUI_CONTROL_PERSIST", "control_persist", "120")),
+        "human": normalize_human_profile(pick(getattr(args, "human", ""), "WIN_SSH_GUI_HUMAN", "human", "off"), default="off"),
     })
 
 
@@ -306,6 +369,7 @@ def load_default_config(config_path: str = "", **overrides) -> dict:
         exe_name=overrides.get("exe_name", ""),
         token_name=overrides.get("token_name", ""),
         token_cache=overrides.get("token_cache", ""),
+        human=overrides.get("human", ""),
     )
     return load_config(ns)
 
@@ -519,8 +583,9 @@ def _clamp_wait_ms(val, default: int) -> int:
     return min(15000, max(0, _safe_int(val, default)))
 
 
-def calc_action_timeout(wait_ms: int = 0, extra_ms: int = 0) -> int:
-    return max(20, int((_clamp_wait_ms(wait_ms, 0) + max(0, int(extra_ms))) / 1000.0) + 15)
+def calc_action_timeout(wait_ms: int = 0, extra_ms: int = 0, human: str = "off", action: str = "", **human_kw) -> int:
+    h_extra = estimate_human_extra_ms(action, human, **human_kw)
+    return max(20, int((_clamp_wait_ms(wait_ms, 0) + max(0, int(extra_ms)) + h_extra) / 1000.0) + 15)
 
 
 def normalize_batch_steps(steps: list) -> list:
@@ -554,13 +619,19 @@ def normalize_batch_steps(steps: list) -> list:
     return out
 
 
-def estimate_batch_timeout(steps: list) -> int:
+def estimate_batch_timeout(steps: list, human: str = "off") -> int:
+    top_human = normalize_human_profile(human, default="off")
     total_ms = 0
     wait_budget_ms = 0
     for st in steps:
         if not isinstance(st, dict):
             continue
-        act = st.get("action", "")
+        act = str(st.get("action", "") or "").strip().lower()
+        raw_step_h = st.get("human")
+        try:
+            step_h = normalize_human_profile(raw_step_h, default=top_human) if raw_step_h is not None else top_human
+        except ValueError:
+            step_h = top_human
         if act == "sleep":
             total_ms += _clamp_wait_ms(st.get("ms", 300), 300)
         elif act == "wait_for":
@@ -572,17 +643,45 @@ def estimate_batch_timeout(steps: list) -> int:
         elif act == "uia":
             total_ms += min(10000, max(200, _safe_int(st.get("timeout_ms", 2500), 2500))) + 500
         elif act == "click_uia":
-            total_ms += min(10000, max(200, _safe_int(st.get("timeout_ms", 2500), 2500))) + _clamp_wait_ms(st.get("wait_ms", 350), 350) + 500
+            total_ms += (
+                min(10000, max(200, _safe_int(st.get("timeout_ms", 2500), 2500)))
+                + _clamp_wait_ms(st.get("wait_ms", 350), 350)
+                + 500
+                + estimate_human_extra_ms("click_uia", step_h)
+            )
         elif act == "drag":
             steps_n = min(100, max(2, _safe_int(st.get("steps", 12), 12)))
             step_ms = min(200, max(5, _safe_int(st.get("step_ms", 15), 15)))
-            total_ms += steps_n * step_ms + _clamp_wait_ms(st.get("wait_ms", 250), 250) + 250
+            drag_base = steps_n * step_ms + 250 if step_h == "off" else estimate_human_extra_ms("drag", step_h)
+            total_ms += drag_base + _clamp_wait_ms(st.get("wait_ms", 250), 250)
         elif act == "type":
-            if st.get("paste"):
+            txt_len = len(str(st.get("text", "")))
+            is_paste = bool(st.get("paste"))
+            h_extra = estimate_human_extra_ms(
+                "type",
+                step_h,
+                text_len=txt_len,
+                paste=is_paste,
+                uia_index=_safe_int(st.get("uia_index", 0), 0),
+                clear=bool(st.get("clear")),
+                press_enter=bool(st.get("press_enter")),
+            )
+            if is_paste:
                 paste_delay = min(1000, max(50, _safe_int(st.get("paste_delay_ms", 150), 150)))
-                total_ms += paste_delay + _clamp_wait_ms(st.get("wait_ms", 150), 150) + 200
+                total_ms += paste_delay + _clamp_wait_ms(st.get("wait_ms", 150), 150) + 200 + h_extra
             else:
-                total_ms += len(str(st.get("text", ""))) * 3 + _clamp_wait_ms(st.get("wait_ms", 150), 150) + 150
+                base_type_ms = txt_len * 3 + 150 if step_h == "off" else h_extra
+                total_ms += base_type_ms + _clamp_wait_ms(st.get("wait_ms", 150), 150)
+        elif act == "scroll":
+            h_extra = estimate_human_extra_ms(
+                "scroll",
+                step_h,
+                delta=_safe_int(st.get("delta", 0), 0),
+                delta_x=_safe_int(st.get("delta_x", 0), 0),
+            )
+            total_ms += _clamp_wait_ms(st.get("wait_ms", 300), 300) + 200 + h_extra
+        elif act in ("click", "key"):
+            total_ms += _clamp_wait_ms(st.get("wait_ms", 350), 350) + 200 + estimate_human_extra_ms(act, step_h)
         else:
             total_ms += _clamp_wait_ms(st.get("wait_ms", 350), 350) + 200
     return max(20, int(total_ms / 1000.0) + 15)
@@ -1803,6 +1902,8 @@ def build_mcp_config_data(cfg: dict) -> dict:
         extra_flags += ["--local-dir", cfg["local_dir"]]
     if is_local and cfg.get("token_file"):
         extra_flags += ["--token-file", cfg["token_file"]]
+    if cfg.get("human", "off") != "off":
+        extra_flags += ["--human", cfg["human"]]
     uvx_args += extra_flags
 
     server_entry = {"command": "uvx", "args": uvx_args}
@@ -1948,6 +2049,16 @@ def apply_guard_fields(payload: dict, expected_layout_hash: str = "", require_ac
     return payload
 
 
+def apply_human_fields(payload: dict, cfg: dict, args=None) -> str:
+    eff_human = normalize_human_profile(cfg.get("human"), default="off")
+    if eff_human != "off":
+        payload["human"] = eff_human
+    seed = getattr(args, "human_seed", None) if args is not None else None
+    if seed is not None:
+        payload["human_seed"] = int(seed)
+    return eff_human
+
+
 def read_text_file_arg(path_str: str) -> str:
     """Read UTF-8 text from a file path or '-' (stdin) so secrets stay out of argv/ps."""
     if path_str == "-":
@@ -1978,6 +2089,8 @@ def execute_click_uia(
     shot_annotate: bool = False,
     expected_layout_hash: str = "",
     require_active_console: bool = False,
+    human: str = "off",
+    human_seed=None,
     timeout: int = None,
     client=None,
 ) -> dict:
@@ -1996,8 +2109,22 @@ def execute_click_uia(
             "error_code": "invalid_argument",
             "error": "expect_pid and expect_hwnd must be >= 0",
         }
+    try:
+        eff_human = normalize_human_profile(human, default="off")
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "action": "click_uia",
+            "error_code": "invalid_argument",
+            "error": str(exc),
+        }
     if timeout is None:
-        timeout = calc_action_timeout(wait_ms, extra_ms=min(10000, max(200, int(timeout_ms))) + 500)
+        timeout = calc_action_timeout(
+            wait_ms,
+            extra_ms=min(10000, max(200, int(timeout_ms))) + 500,
+            human=eff_human,
+            action="click_uia",
+        )
     payload = {
         "action": "click_uia",
         "query": clean_query,
@@ -2013,6 +2140,10 @@ def execute_click_uia(
     }
     if middle:
         payload["middle"] = True
+    if eff_human != "off":
+        payload["human"] = eff_human
+    if human_seed is not None:
+        payload["human_seed"] = int(human_seed)
     exp_proc = str(expect_process or "").strip()
     if exp_proc:
         payload["expect_process"] = exp_proc
@@ -2086,6 +2217,10 @@ def execute_click_uia(
         }
         if middle:
             click_payload["middle"] = True
+        if eff_human != "off":
+            click_payload["human"] = eff_human
+        if human_seed is not None:
+            click_payload["human_seed"] = int(human_seed)
         if exp_proc:
             click_payload["expect_process"] = exp_proc
         if int(expect_pid or 0) > 0:
@@ -2112,6 +2247,8 @@ def _build_shared_conn_parser() -> argparse.ArgumentParser:
     shared.add_argument("--local-dir", default=argparse.SUPPRESS, help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
     shared.add_argument("--token-file", default=argparse.SUPPRESS, help="Explicit local token file path in --local mode")
     shared.add_argument("--allow-v1-fallback", action="store_true", default=argparse.SUPPRESS, help="Explicitly allow legacy v1 plaintext token fallback (unsafe; default off)")
+    shared.add_argument("--human", choices=HUMAN_PROFILES, default=argparse.SUPPRESS, help="Optional experimental human-like input pacing (off|subtle|natural|casual; or WIN_SSH_GUI_HUMAN)")
+    shared.add_argument("--human-seed", type=int, default=argparse.SUPPRESS, help="Optional integer seed for deterministic human-like motion testing")
     return shared
 
 
@@ -2125,6 +2262,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--local-dir", default="", help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
     parser.add_argument("--token-file", default="", help="Explicit local token file path in --local mode")
     parser.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (or set WIN_SSH_GUI_ALLOW_V1_FALLBACK=1)")
+    parser.add_argument("--human", choices=HUMAN_PROFILES, default="", help="Optional experimental human-like input pacing (off|subtle|natural|casual; or set WIN_SSH_GUI_HUMAN)")
+    parser.add_argument("--human-seed", type=int, default=None, help="Optional integer seed for deterministic human-like motion testing")
     parser.add_argument("--config", default="", help="Path to JSON config (default ~/.config/win-ssh-gui/config.json)")
     parser.add_argument("--host", default="", help="SSH target, e.g. user@127.0.0.1")
     parser.add_argument("--ssh-port", default="", help="SSH port (default 22)")
@@ -2452,7 +2591,8 @@ def main(argv=None) -> int:
             return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
-        timeout = calc_action_timeout(args.wait_ms)
+        eff_h = apply_human_fields(payload, cfg, args)
+        timeout = calc_action_timeout(args.wait_ms, human=eff_h, action="click")
         shot_dest = args.shot
     elif args.cmd == "click-uia":
         click_resp = execute_click_uia(
@@ -2476,6 +2616,8 @@ def main(argv=None) -> int:
             shot_annotate=args.shot_annotate,
             expected_layout_hash=args.expect_layout,
             require_active_console=args.require_active_console,
+            human=cfg.get("human", "off"),
+            human_seed=getattr(args, "human_seed", None),
         )
         if click_resp.get("ok") and args.shot:
             try:
@@ -2501,8 +2643,9 @@ def main(argv=None) -> int:
             return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
-        drag_ms = min(100, max(2, int(args.steps))) * min(200, max(5, int(args.step_ms))) + 250
-        timeout = calc_action_timeout(args.wait_ms, extra_ms=drag_ms)
+        eff_h = apply_human_fields(payload, cfg, args)
+        drag_ms = min(100, max(2, int(args.steps))) * min(200, max(5, int(args.step_ms))) + 250 if eff_h == "off" else 0
+        timeout = calc_action_timeout(args.wait_ms, extra_ms=drag_ms, human=eff_h, action="drag")
         shot_dest = args.shot
     elif args.cmd == "scroll":
         s_delta = args.delta if args.delta is not None else (0 if args.delta_x else -600)
@@ -2516,7 +2659,8 @@ def main(argv=None) -> int:
             return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
-        timeout = calc_action_timeout(args.wait_ms)
+        eff_h = apply_human_fields(payload, cfg, args)
+        timeout = calc_action_timeout(args.wait_ms, human=eff_h, action="scroll", delta=s_delta, delta_x=args.delta_x)
         shot_dest = args.shot
     elif args.cmd == "type":
         if args.text_file and args.text is not None:
@@ -2553,10 +2697,29 @@ def main(argv=None) -> int:
             return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        eff_h = apply_human_fields(payload, cfg, args)
         if args.paste:
-            timeout = calc_action_timeout(args.wait_ms, extra_ms=min(1000, max(50, int(args.paste_delay_ms))) + 200)
+            timeout = calc_action_timeout(
+                args.wait_ms,
+                extra_ms=min(1000, max(50, int(args.paste_delay_ms))) + 200,
+                human=eff_h,
+                action="type",
+                paste=True,
+                uia_index=args.uia_index,
+                clear=args.clear,
+                press_enter=args.press_enter,
+            )
         else:
-            timeout = calc_action_timeout(args.wait_ms, extra_ms=len(type_text) * 5 + 200)
+            timeout = calc_action_timeout(
+                args.wait_ms,
+                extra_ms=(len(type_text) * 5 + 200) if eff_h == "off" else 0,
+                human=eff_h,
+                action="type",
+                text_len=len(type_text),
+                uia_index=args.uia_index,
+                clear=args.clear,
+                press_enter=args.press_enter,
+            )
         shot_dest = args.shot
     elif args.cmd == "key":
         payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
@@ -2567,7 +2730,8 @@ def main(argv=None) -> int:
             return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
-        timeout = calc_action_timeout(args.wait_ms)
+        eff_h = apply_human_fields(payload, cfg, args)
+        timeout = calc_action_timeout(args.wait_ms, human=eff_h, action="key")
         shot_dest = args.shot
     elif args.cmd == "clipboard":
         if args.mode == "get":
@@ -2606,7 +2770,8 @@ def main(argv=None) -> int:
             return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
-        timeout = estimate_batch_timeout(norm_steps)
+        eff_h = apply_human_fields(payload, cfg, args)
+        timeout = estimate_batch_timeout(norm_steps, human=eff_h)
         shot_dest = args.shot
     elif args.cmd == "shutdown":
         payload = {"action": "shutdown"}

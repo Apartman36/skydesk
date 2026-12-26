@@ -137,6 +137,12 @@ STRUCTURED_OUTPUT_TOOLS = frozenset({
     "win_gui_clipboard",
 })
 
+HUMAN_PROFILES = ("off", "subtle", "natural", "casual")
+
+HUMAN_SCHEMA_PROPERTIES = {
+    "human": {"type": "string", "enum": list(HUMAN_PROFILES), "description": "Human pacing."},
+}
+
 GUARD_SCHEMA_PROPERTIES = {
     "expected_layout_hash": {"type": "string", "description": "Layout hash."},
 }
@@ -262,6 +268,7 @@ def _with_guard_and_shot_props(props: dict) -> dict:
 
 def _with_target_guard_and_shot_props(props: dict) -> dict:
     merged = dict(props)
+    merged.update(HUMAN_SCHEMA_PROPERTIES)
     merged.update(TARGET_GUARD_SCHEMA_PROPERTIES)
     merged.update(POST_SHOT_SCHEMA_PROPERTIES)
     merged.update(GUARD_SCHEMA_PROPERTIES)

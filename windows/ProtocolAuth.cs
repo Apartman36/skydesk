@@ -42,6 +42,7 @@ namespace WinSshGui
 
         private const int MAX_ENTRIES = 64;
         private const int TTL_SECONDS = 60;
+        private const int DEDUP_WAIT_MS = 300000;
         private const int MAX_CACHE_BYTES = 16 * 1024 * 1024;
         private readonly object _lock = new object();
         private readonly Dictionary<string, Entry> _map = new Dictionary<string, Entry>(StringComparer.Ordinal);
@@ -109,7 +110,7 @@ namespace WinSshGui
                 }
                 if (inFlight != null)
                 {
-                    if (!inFlight.Done.Wait(30000)) throw new TimeoutException("Dedup wait timeout");
+                    if (!inFlight.Done.Wait(DEDUP_WAIT_MS)) throw new TimeoutException("Dedup wait timeout");
                     lock (_lock)
                     {
                         if (inFlight.Comp && inFlight.Json != null) { cj = inFlight.Json; return true; }

@@ -9,6 +9,7 @@ REQUIRED_CS_FILES = (
     "ProtocolAuth.cs",
     "WindowManager.cs",
     "CaptureAndSoM.cs",
+    "HumanInput.cs",
     "InputSend.cs",
     "UiaTree.cs",
 )
