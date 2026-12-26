@@ -888,6 +888,9 @@ def _validate_batch_steps_policy(steps, *, max_steps: int = 100):
             raw_sh = st["human"]
             if not isinstance(raw_sh, str) or raw_sh.strip().lower() not in HUMAN_PROFILES:
                 raise ValueError(f"batch step {idx} invalid human profile: {raw_sh!r}")
+        if "human_seed" in st and st["human_seed"] is not None:
+            if not _is_strict_int(st["human_seed"]):
+                raise ValueError(f"batch step {idx} invalid human_seed: {st['human_seed']!r}")
     return None
 
 
@@ -1348,7 +1351,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 coord_space_val = _parse_coord_space(a)
                 wait_ms = _as_int(a, "wait_ms", default=300)
                 delta_x = _as_int(a, "delta_x", default=0)
-                default_dy = 0 if ("delta" not in a and delta_x != 0) else -600
+                default_dy = 0 if (a.get("delta") is None and delta_x != 0) else -600
                 delta = _as_int(a, "delta", default=default_dy)
                 sx = _as_int(a, "x", required=True)
                 sy = _as_int(a, "y", required=True)

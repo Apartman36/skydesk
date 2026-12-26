@@ -2276,11 +2276,60 @@ class TestMcpServerV20(unittest.TestCase):
             ("win_gui_click", {"x": 1, "y": 2, "human": True}),
             ("win_gui_type", {"text": "hi", "human": 123}),
             ("win_gui_batch", {"steps": [{"action": "click", "x": 1, "y": 2, "human": "bogus"}]}),
+            ("win_gui_batch", {"steps": [{"action": "click", "x": 1, "y": 2, "human_seed": True}]}),
+            ("win_gui_batch", {"steps": [{"action": "click", "x": 1, "y": 2, "human_seed": "42"}]}),
+            ("win_gui_batch", {"steps": [{"action": "click", "x": 1, "y": 2, "human_seed": 3.14}]}),
         ):
             with self.subTest(bad_human=bad_args):
                 ok_b, blocks = self.mcp.dispatch_tool(tool_name, bad_args)
                 self.assertFalse(ok_b)
                 self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
+
+        # Strict int human_seed on batch step succeeds
+        sent_bs = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_bs.append(dict(p)), {"ok": True})[1]):
+            ok_bs, _ = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "click", "x": 1, "y": 2, "human": "subtle", "human_seed": 42}]})
+        self.assertTrue(ok_bs)
+        self.assertEqual(sent_bs[0]["steps"][0]["human_seed"], 42)
+
+        # P2-2: win_gui_scroll with explicit delta=None and delta_x!=0 defaults delta to 0 (not -600)
+        sent_sc = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_sc.append(dict(p)), {"ok": True})[1]):
+            ok_sc, _ = self.mcp.dispatch_tool("win_gui_scroll", {"x": 50, "y": 60, "delta": None, "delta_x": 240})
+        self.assertTrue(ok_sc)
+        self.assertEqual(sent_sc[0]["delta"], 0)
+        self.assertEqual(sent_sc[0]["delta_x"], 240)
+
+        # P1-4: --targets fleet configs allow per-target 'human' (inline and via config file) and reject invalid values
+        with tempfile.TemporaryDirectory() as td:
+            sub_cfg = Path(td) / "sub.json"
+            sub_cfg.write_text(json.dumps({"local": True, "gui_port": 18822, "human": "casual"}), encoding="utf-8")
+            tf = Path(td) / "targets.json"
+            tf.write_text(json.dumps({
+                "default": "alpha",
+                "alpha": {"local": True, "gui_port": 18821, "human": "natural"},
+                "beta": {"config": "sub.json"},
+                "gamma": {"local": True, "gui_port": 18823},
+            }), encoding="utf-8")
+            self.mcp.configure_runtime(targets=str(tf), human=None)
+            sent_t = []
+            with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_t.append(dict(p)), {"ok": True})[1]):
+                self.assertTrue(self.mcp.dispatch_tool("win_gui_click", {"x": 1, "y": 2, "target": "alpha"})[0])
+                self.assertTrue(self.mcp.dispatch_tool("win_gui_click", {"x": 1, "y": 2, "target": "beta"})[0])
+                self.assertTrue(self.mcp.dispatch_tool("win_gui_click", {"x": 1, "y": 2, "target": "gamma"})[0])
+                self.assertTrue(self.mcp.dispatch_tool("win_gui_click", {"x": 1, "y": 2, "target": "alpha", "human": "off"})[0])
+            self.assertEqual(sent_t[0]["human"], "natural")
+            self.assertEqual(sent_t[1]["human"], "casual")
+            self.assertNotIn("human", sent_t[2])
+            self.assertNotIn("human", sent_t[3])
+
+            for bad_h in ("turbo", "", True, 42):
+                bad_tf = Path(td) / "bad_targets.json"
+                bad_tf.write_text(json.dumps({"alpha": {"local": True, "gui_port": 18821, "human": bad_h}}), encoding="utf-8")
+                with self.subTest(bad_target_human=bad_h):
+                    with self.assertRaises(ValueError):
+                        self.mcp.configure_runtime(targets=str(bad_tf))
+            self.mcp.configure_runtime(targets="", human=None)
 
     def test_v4_concurrent_distinct_targets_overlap_in_wall_clock(self):
         tok_a = "a" * 48

@@ -37,6 +37,7 @@ ALLOWED_TARGET_KEYS = frozenset({
     "control_persist",
     "config",
     "description",
+    "human",
 })
 
 _TARGET_CLIENTS_LOCK = threading.Lock()
@@ -346,6 +347,17 @@ def _build_single_target_entry(
     if not CONTROL_PERSIST_RE.match(control_persist):
         raise ValueError(f"Target {name!r}: invalid control_persist {cp_raw!r}")
 
+    if "human" in merged and merged["human"] is not None:
+        raw_h = merged["human"]
+        if not isinstance(raw_h, str) or not raw_h.strip():
+            raise ValueError(f"Target {name!r}: invalid human profile {raw_h!r}")
+        try:
+            human_val = cli.normalize_human_profile(raw_h)
+        except ValueError as exc:
+            raise ValueError(f"Target {name!r}: {exc}") from exc
+    else:
+        human_val = "off"
+
     cfg = cli.validate_config({
         "local": is_local,
         "auto_init": auto_init,
@@ -362,6 +374,7 @@ def _build_single_target_entry(
         "token_name": token_name,
         "token_cache": token_cache,
         "control_persist": control_persist,
+        "human": human_val,
     })
     return {"cfg": cfg, "description": desc}
 

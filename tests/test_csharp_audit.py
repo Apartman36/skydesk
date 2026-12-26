@@ -823,9 +823,9 @@ class TestCSharpV20Audit(unittest.TestCase):
             '"subtle"',
             '"natural"',
             '"casual"',
-            "110, 45, 0.18, 120, 650",
-            "260, 85, 0.40, 280, 1500",
-            "340, 110, 0.55, 380, 2100",
+            "110, 45, 0.18f, 120, 650",
+            "260, 85, 0.40f, 280, 1500",
+            "340, 110, 0.55f, 380, 2100",
             "0x9E3779B97F4A7C15UL",
             "0xBF58476D1CE4E5B9UL",
             "0x94D049BB133111EBUL",
@@ -844,7 +844,22 @@ class TestCSharpV20Audit(unittest.TestCase):
             "Math.Abs((long)totalDelta)",
             "(rem + 19L) / 20L",
             "Win32.SendInputsChecked",
+            "Win32.SendOneInput",
+            "Win32.NormAbs",
             "Win32.CheckCursorNotInterrupted",
+            "CheckCursorNotInterruptedLagSafe",
+            "MonitorFromPoint(testPt, 2u",
+            "GetMonitorInfo(hm, ref mi)",
+            "JitterRectPoint(",
+            "WindowFromPoint(opt) == Win32.WindowFromPoint(cpt)",
+            "Math.Min(0.22 * dist, 3.5 * ov)",
+            "(allowOv ? 1.0 : 0.4)",
+            "!char.IsSurrogate(c)",
+            "thheineranreon",
+            "if (delta != 0 && deltaX != 0)",
+            "if (raw is int)",
+            "if (raw is long)",
+            "SleepMs(ms, true, cur.X, cur.Y)",
             "MoveCursor(x2, y2, p, ref rng, false, v[20])",
         ):
             with self.subTest(human_tok=tok):
@@ -884,6 +899,11 @@ class TestCSharpV20Audit(unittest.TestCase):
 
         # Batch propagates top-level human profile (including null/empty step values) & extended ReqDedupCache wait timeout
         self.assertIn("string batchHuman = HumanInput.ValidateProfileName(req);", prog_src)
+        self.assertIn("HumanInput.ParseProfile(vStep)", prog_src)
+        self.assertIn("HumanInput.TryGetSeed(vStep, out tmpSeed)", prog_src)
+        self.assertIn("HumanInput.SleepPause(gapHp, ref batchRng, 2)", prog_src)
+        self.assertIn("IntPtr fgPrePaste = Win32.GetForegroundWindow();", prog_src)
+        self.assertIn("HumanInput.JitterRectPoint(", prog_src)
         self.assertIn("string.IsNullOrWhiteSpace((string)shObj)", prog_src)
         self.assertIn("DEDUP_WAIT_MS = 300000;", auth_src)
         self.assertIn("inFlight.Done.Wait(DEDUP_WAIT_MS)", auth_src)
@@ -892,7 +912,8 @@ class TestCSharpV20Audit(unittest.TestCase):
         doc_path = REPO_ROOT / "docs" / "HUMAN_INPUT.md"
         self.assertTrue(doc_path.is_file(), "Missing docs/HUMAN_INPUT.md")
         doc_txt = doc_path.read_text(encoding="utf-8")
-        for tok in ("LLMHF_INJECTED", "0x57534732", "SendInput", "WIN_SSH_GUI_HUMAN", "feat/human-input", "subtle", "natural", "casual"):
+        self.assertNotIn("instant input injection", doc_txt.lower())
+        for tok in ("instant synthetic input", "LLMHF_INJECTED", "0x57534732", "SendInput", "WIN_SSH_GUI_HUMAN", "feat/human-input", "subtle", "natural", "casual"):
             self.assertIn(tok, doc_txt)
         for forbidden in ("anti-detect", "bypass detection", "stealth mode", "evade bot"):
             self.assertNotIn(forbidden, doc_txt.lower())

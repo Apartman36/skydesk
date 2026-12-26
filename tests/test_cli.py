@@ -1618,6 +1618,41 @@ class TestCliV20(unittest.TestCase):
         b_ovr = self.cli.estimate_batch_timeout(steps_override, human="casual")
         self.assertLess(b_ovr, b_cas)
 
+        # P1-5: estimate_batch_timeout uses C#-compatible truthiness for paste/clear/press_enter and handles text=None
+        b_paste_false_str = self.cli.estimate_batch_timeout(
+            [{"action": "type", "text": "a" * 200, "paste": "false"}],
+            human="casual",
+        )
+        b_paste_true = self.cli.estimate_batch_timeout(
+            [{"action": "type", "text": "a" * 200, "paste": True}],
+            human="casual",
+        )
+        self.assertGreater(b_paste_false_str, b_paste_true + 40)
+        b_text_none = self.cli.estimate_batch_timeout([{"action": "type", "text": None}], human="casual")
+        b_text_empty = self.cli.estimate_batch_timeout([{"action": "type", "text": ""}], human="casual")
+        self.assertEqual(b_text_none, b_text_empty)
+
+        # P1-5: CLI batch pre-validates step-level human & human_seed before sending
+        for bad_steps_json in (
+            '[{"action":"click","x":1,"y":2},{"action":"click","x":3,"y":4,"human":"turbo"}]',
+            '[{"action":"click","x":1,"y":2},{"action":"click","x":3,"y":4,"human_seed":true}]',
+            '[{"action":"click","x":1,"y":2},{"action":"click","x":3,"y":4,"human_seed":3.5}]',
+            '[{"action":"click","x":1,"y":2},{"action":"click","x":3,"y":4,"human_seed":"99"}]',
+        ):
+            with self.subTest(bad_batch=bad_steps_json):
+                rc_b, sent_b, out_b = self._run_cli_with_mock(["batch", bad_steps_json])
+                self.assertEqual(rc_b, 2)
+                self.assertEqual(sent_b, [])
+                self.assertEqual(out_b["error_code"], "invalid_argument")
+
+        # P2-5: execute_click_uia rejects bool/non-int human_seed with invalid_argument
+        cfg_ok = self.cli.load_default_config("/nonexistent/config.json", local=True)
+        for bad_seed in (True, False, 3.14, "42"):
+            with self.subTest(bad_click_uia_seed=bad_seed):
+                r_bad = self.cli.execute_click_uia(cfg_ok, "Save", human="natural", human_seed=bad_seed)
+                self.assertFalse(r_bad["ok"])
+                self.assertEqual(r_bad["error_code"], "invalid_argument")
+
 
 if __name__ == "__main__":
     unittest.main()

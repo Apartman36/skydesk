@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -10,8 +9,8 @@ namespace WinSshGui
 {
     internal static partial class Win32
     {
-        [DllImport("winmm.dll")] internal static extern uint timeBeginPeriod(uint uPeriod);
-        [DllImport("winmm.dll")] internal static extern uint timeEndPeriod(uint uPeriod);
+        [DllImport("winmm.dll")] internal static extern uint timeBeginPeriod(uint p);
+        [DllImport("winmm.dll")] internal static extern uint timeEndPeriod(uint p);
         [DllImport("user32.dll")] internal static extern uint GetDoubleClickTime();
     }
 
@@ -37,42 +36,39 @@ namespace WinSshGui
             if (u1 < 1e-12) u1 = 1e-12;
             return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * NextDouble());
         }
-        public int LogNormalMs(double med, double sigma, int minMs, int maxMs)
+        public int LogNormalMs(double m, double sigma, int lo, int hi)
         {
-            int ms = (int)Math.Round(med * Math.Exp(sigma * NextGaussian()));
-            return ms < minMs ? minMs : (ms > maxMs ? maxMs : ms);
+            return Win32.Clamp((int)Math.Round(m * Math.Exp(sigma * NextGaussian())), lo, hi);
         }
     }
 
     internal sealed class HumanProfile
     {
+        // Flat float[105] (3 x 35: subtle, natural, casual)
         // Indices: 0:a 1:b 2:c 3:dMin 4:dMax 5:kArc 6:aMax 7:ovP 8:dOv 9:ovMin 10:ovMax 11:jAmp 12:rSet
         // 13:hMed 14:hMin 15:hMax 16:dwMed 17:dwMin 18:dwMax 19:dblMed 20:dragM 21:grab 22:drop
         // 23:wpm 24:kMed 25:kMin 26:kMax 27:thW 28:thMin 29:thMax 30:sMin 31:sMax 32:scMed 33:scMin 34:scMax
+        private static readonly float[] All = new float[] {
+            110, 45, 0.18f, 120, 650, 0.06f, 24, 0.05f, 250, 0.02f, 0.04f, 0.20f, 6,
+            25, 12, 50, 55, 35, 95, 75, 1.20f, 40, 35, 150, 35, 20, 60, 0, 0, 0, 40, 90, 35, 20, 65,
+            260, 85, 0.40f, 280, 1500, 0.10f, 42, 0.20f, 120, 0.02f, 0.06f, 0.35f, 6,
+            55, 25, 110, 85, 50, 145, 105, 1.35f, 75, 65, 95, 68, 38, 115, 12, 250, 450, 120, 260, 65, 35, 130,
+            340, 110, 0.55f, 380, 2100, 0.14f, 65, 0.35f, 100, 0.03f, 0.07f, 0.65f, 8,
+            95, 45, 190, 105, 60, 190, 130, 1.50f, 110, 95, 62, 92, 50, 155, 8, 350, 650, 180, 380, 95, 50, 190
+        };
         public readonly string Name;
-        public readonly double[] V;
-        private HumanProfile(string n, double[] v) { Name = n; V = v; }
+        public readonly int Idx;
+        public readonly float[] V;
+        private HumanProfile(string n, int idx) { Name = n; Idx = idx; V = new float[35]; Array.Copy(All, idx * 35, V, 0, 35); }
 
-        public static readonly HumanProfile Subtle = new HumanProfile("subtle", new double[] {
-            110, 45, 0.18, 120, 650, 0.06, 24, 0.05, 250, 0.02, 0.04, 0.20, 6,
-            25, 12, 50, 55, 35, 95, 75, 1.20, 40, 35, 150, 35, 20, 60, 0, 0, 0, 40, 90, 35, 20, 65
-        });
-        public static readonly HumanProfile Natural = new HumanProfile("natural", new double[] {
-            260, 85, 0.40, 280, 1500, 0.10, 42, 0.20, 120, 0.02, 0.06, 0.35, 6,
-            55, 25, 110, 85, 50, 145, 105, 1.35, 75, 65, 95, 68, 38, 115, 12, 250, 450, 120, 260, 65, 35, 130
-        });
-        public static readonly HumanProfile Casual = new HumanProfile("casual", new double[] {
-            340, 110, 0.55, 380, 2100, 0.14, 65, 0.35, 100, 0.03, 0.07, 0.65, 8,
-            95, 45, 190, 105, 60, 190, 130, 1.50, 110, 95, 62, 92, 50, 155, 8, 350, 650, 180, 380, 95, 50, 190
-        });
+        public static readonly HumanProfile Subtle = new HumanProfile("subtle", 0);
+        public static readonly HumanProfile Natural = new HumanProfile("natural", 1);
+        public static readonly HumanProfile Casual = new HumanProfile("casual", 2);
     }
 
     internal static class HumanInput
     {
-        private const string CommonDigraphs =
-            "|th|he|in|er|an|re|on|at|en|nd|ti|es|or|te|of|ed|is|it|al|ar|st|to|nt|ng|se|ha|as|ou|io|le|ve|co|me|de|hi|ri|ro|ic|ne|ea|ra|ce|li|ch|ll|be|ma|si|om|ur|" +
-            "ст|но|то|на|ен|ов|ни|ра|во|ко|ро|ос|по|пр|ер|ал|ор|го|не|ет|";
-        private const string ShiftedSymbols = "~!@#$%^&*()_+{}|:\"<>?";
+        private static readonly double TicksPerMs = Stopwatch.Frequency / 1000.0;
         private static long _rngSeq = 0L;
 
         public static HumanProfile ParseProfile(Dictionary<string, object> req)
@@ -80,13 +76,15 @@ namespace WinSshGui
             object raw;
             if (req == null || !req.TryGetValue("human", out raw) || raw == null) return null;
             string rs = raw as string;
-            if (rs == null) throw new ArgumentException("Invalid human profile");
-            string s = rs.Trim().ToLowerInvariant();
-            if (s.Length == 0 || s == "off") return null;
-            if (s == "subtle") return HumanProfile.Subtle;
-            if (s == "natural") return HumanProfile.Natural;
-            if (s == "casual") return HumanProfile.Casual;
-            throw new ArgumentException("Invalid human profile: " + s);
+            if (rs != null)
+            {
+                string s = rs.Trim().ToLowerInvariant();
+                if (s.Length == 0 || s == "off") return null;
+                if (s == "subtle") return HumanProfile.Subtle;
+                if (s == "natural") return HumanProfile.Natural;
+                if (s == "casual") return HumanProfile.Casual;
+            }
+            throw new ArgumentException("Invalid human profile");
         }
 
         public static string ValidateProfileName(Dictionary<string, object> req)
@@ -100,9 +98,9 @@ namespace WinSshGui
             seed = 0L;
             object raw;
             if (req == null || !req.TryGetValue("human_seed", out raw) || raw == null) return false;
-            if (raw is bool) throw new ArgumentException("Invalid human_seed");
-            try { seed = Convert.ToInt64(raw, CultureInfo.InvariantCulture); return true; }
-            catch (Exception) { throw new ArgumentException("Invalid human_seed"); }
+            if (raw is int) { seed = (int)raw; return true; }
+            if (raw is long) { seed = (long)raw; return true; }
+            throw new ArgumentException("Invalid human_seed");
         }
 
         public static SplitMix64 CreateRng(Dictionary<string, object> req)
@@ -114,60 +112,101 @@ namespace WinSshGui
         }
 
         private static bool BeginTimer1ms() { try { return Win32.timeBeginPeriod(1u) == 0u; } catch (Exception) { return false; } }
-        private static void EndTimer1ms(bool active) { if (active) { try { Win32.timeEndPeriod(1u); } catch (Exception) { } } }
+        private static void EndTimer1ms(bool a) { if (a) { try { Win32.timeEndPeriod(1u); } catch (Exception) { } } }
 
-        private static void WaitUntilTicks(long targetTicks)
+        private static void WaitUntilTicks(long t)
         {
-            long rem = targetTicks - Stopwatch.GetTimestamp();
+            long rem = t - Stopwatch.GetTimestamp();
             if (rem <= 0L) return;
-            double remMs = rem * 1000.0 / Stopwatch.Frequency;
+            double remMs = rem / TicksPerMs;
             if (remMs >= 2.0) Thread.Sleep((int)remMs - 1);
-            while (Stopwatch.GetTimestamp() < targetTicks) Thread.SpinWait(20);
+            while (Stopwatch.GetTimestamp() < t) Thread.SpinWait(20);
         }
 
-        private static void SleepMs(int ms, bool checkCur, int expX, int expY)
+        private static void SleepMs(int ms, bool chk, int x, int y)
         {
             if (ms <= 0) return;
-            long end = Stopwatch.GetTimestamp() + (long)Math.Round(ms * (Stopwatch.Frequency / 1000.0));
-            if (!checkCur) { WaitUntilTicks(end); return; }
-            long slice = (long)Math.Round(40.0 * (Stopwatch.Frequency / 1000.0));
+            long end = Stopwatch.GetTimestamp() + (long)Math.Round(ms * TicksPerMs);
+            if (!chk) { WaitUntilTicks(end); return; }
+            long slice = Math.Max(1L, (long)(40.0 * TicksPerMs));
             while (true)
             {
                 long now = Stopwatch.GetTimestamp();
                 if (now >= end) break;
                 WaitUntilTicks(Math.Min(end, now + slice));
-                Win32.CheckCursorNotInterrupted(expX, expY);
+                Win32.CheckCursorNotInterrupted(x, y);
             }
         }
 
         private static void SendMoveAbs(int x, int y, Rectangle vs, bool hasVs)
         {
-            if (hasVs)
-            {
-                int nx = Math.Max(0, Math.Min(65535, (int)Math.Floor((((x - vs.X) + 0.5) * 65536.0) / vs.Width)));
-                int ny = Math.Max(0, Math.Min(65535, (int)Math.Floor((((y - vs.Y) + 0.5) * 65536.0) / vs.Height)));
-                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeMouseInput(nx, ny, 0xC001u, 0u) });
-            }
+            if (hasVs) Win32.SendOneInput(Win32.MakeMouseInput(Win32.NormAbs(x, vs.X, vs.Width), Win32.NormAbs(y, vs.Y, vs.Height), 0xC001u, 0u));
             else Win32.SetCursorChecked(x, y);
         }
 
-        private static void SendMouseRaw(uint flags, uint md)
+        private static void SendVk(ushort vk, bool up)
         {
-            Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeMouseInput(0, 0, flags, md) });
+            Win32.SendOneInput(Win32.MakeVkInput(vk, up));
+        }
+
+        private static void CheckCursorNotInterruptedLagSafe(int expX, int expY, int prevX, int prevY)
+        {
+            Win32.EnsureThreadDpiAware();
+            Win32.POINT cur;
+            if (!Win32.GetCursorPos(out cur)) return;
+            long dx = (long)cur.X - expX, dy = (long)cur.Y - expY;
+            if (dx * dx + dy * dy > (long)Win32.USER_INTERRUPT_PX * Win32.USER_INTERRUPT_PX)
+            {
+                long pdx = (long)cur.X - prevX, pdy = (long)cur.Y - prevY;
+                if (pdx * pdx + pdy * pdy <= 16L) Thread.Sleep(2);
+                Win32.CheckCursorNotInterrupted(expX, expY);
+            }
+        }
+
+        public static void JitterRectPoint(int[] r, int cx, int cy, HumanProfile p, ref SplitMix64 rng, out int ox, out int oy)
+        {
+            ox = cx; oy = cy;
+            if (r == null || r.Length < 4 || p == null) return;
+            int cap = p.Idx == 0 ? 4 : (p.Idx == 1 ? 8 : 10);
+            int dx = 0, dy = 0;
+            if (r[2] >= 12)
+            {
+                int mx = Math.Min(cap, r[2] / 5);
+                dx = Win32.Clamp((int)Math.Round(rng.NextGaussian() * 0.45 * mx), -mx, mx);
+            }
+            if (r[3] >= 12)
+            {
+                int my = Math.Min(cap, r[3] / 5);
+                dy = Win32.Clamp((int)Math.Round(rng.NextGaussian() * 0.45 * my), -my, my);
+            }
+            if (dx == 0 && dy == 0) return;
+            int candX = cx + dx, candY = cy + dy;
+            Win32.EnsureThreadDpiAware();
+            Win32.POINT opt; opt.X = candX; opt.Y = candY;
+            Win32.POINT cpt; cpt.X = cx; cpt.Y = cy;
+            if (Win32.MonitorFromPoint(opt, Win32.MONITOR_DEFAULTTONULL) != IntPtr.Zero &&
+                Win32.WindowFromPoint(opt) == Win32.WindowFromPoint(cpt))
+            {
+                ox = candX; oy = candY;
+            }
         }
 
         private static void MoveCursor(int tx, int ty, HumanProfile p, ref SplitMix64 rng, bool allowOv, double durMult)
         {
-            double[] v = p.V;
-            Win32.EnsureThreadDpiAware();
+            float[] v = p.V;
+            Rectangle vs = Win32.GetVirtualScreenBounds();
+            bool hasVs = vs.Width > 0 && vs.Height > 0;
             Win32.POINT cur;
-            if (!Win32.GetCursorPos(out cur)) { cur.X = tx; cur.Y = ty; }
-            int sx = cur.X, sy = cur.Y, expX = sx, expY = sy;
+            if (!Win32.GetCursorPos(out cur))
+            {
+                SendMoveAbs(tx, ty, vs, hasVs);
+                Win32.RecordExpectedCursor(tx, ty);
+                return;
+            }
+            int sx = cur.X, sy = cur.Y, expX = sx, expY = sy, prevX = sx, prevY = sy;
             Win32.RecordExpectedCursor(expX, expY);
 
             double dx = tx - sx, dy = ty - sy, dist = Math.Sqrt(dx * dx + dy * dy);
-            Rectangle vs = Win32.GetVirtualScreenBounds();
-            bool hasVs = vs.Width > 0 && vs.Height > 0;
             if (dist < 1.5)
             {
                 if (sx != tx || sy != ty) { SendMoveAbs(tx, ty, vs, hasVs); Win32.RecordExpectedCursor(tx, ty); }
@@ -176,19 +215,20 @@ namespace WinSshGui
 
             double fitts = v[0] + v[1] * Math.Log(dist / 20.0 + 1.0, 2.0) + v[2] * dist;
             int durMs = (int)Math.Round(Math.Max(v[3] * durMult, Math.Min(v[4] * durMult, fitts * rng.Range(0.90, 1.10) * durMult)));
-            int steps = Math.Max(8, Math.Min(240, (int)Math.Round(durMs / 8.0)));
+            int steps = Win32.Clamp((int)Math.Round(durMs / 8.0), 8, 240);
 
             double dHatX = dx / dist, dHatY = dy / dist, nx = -dHatY, ny = dHatX;
-            double arcMag = Math.Min(v[6], v[5] * dist) * rng.Range(0.4, 1.0);
+            double arcMag = Math.Min(v[6], v[5] * dist) * rng.Range(0.4, 1.0) * (allowOv ? 1.0 : 0.4);
             double arc = rng.NextDouble() < 0.5 ? -arcMag : arcMag;
             double ov = (allowOv && dist >= v[8] && rng.NextDouble() < v[7]) ? dist * rng.Range(v[9], v[10]) : 0.0;
+            double c2Ov = ov > 0.0 ? Math.Min(0.22 * dist, 3.5 * ov) : 0.0;
 
             // Peekaboo single-segment soft overshoot cubic Bezier
             double c1x = sx + 0.28 * dx + arc * nx, c1y = sy + 0.28 * dy + arc * ny;
-            double c2x = tx + ov * dHatX - 0.22 * arc * nx, c2y = ty + ov * dHatY - 0.22 * arc * ny;
+            double c2x = tx + c2Ov * dHatX - 0.22 * arc * nx, c2y = ty + c2Ov * dHatY - 0.22 * arc * ny;
 
             long startTicks = Stopwatch.GetTimestamp();
-            long durTicks = Math.Max(1L, (long)Math.Round(durMs * (Stopwatch.Frequency / 1000.0)));
+            long durTicks = Math.Max(1L, (long)Math.Round(durMs * TicksPerMs));
             long stepTicks = Math.Max(1L, durTicks / steps);
 
             for (int i = 1; i <= steps; i++)
@@ -197,7 +237,7 @@ namespace WinSshGui
                 long now = Stopwatch.GetTimestamp();
                 if (i < steps && now >= targetTicks + stepTicks) continue;
                 if (now < targetTicks) WaitUntilTicks(targetTicks);
-                Win32.CheckCursorNotInterrupted(expX, expY);
+                CheckCursorNotInterruptedLagSafe(expX, expY, prevX, prevY);
 
                 int ix, iy;
                 if (i == steps) { ix = tx; iy = ty; }
@@ -212,22 +252,31 @@ namespace WinSshGui
                     iy = (int)Math.Round(by + jit * ny);
                     if (hasVs)
                     {
-                        ix = Math.Max(vs.X, Math.Min(vs.X + vs.Width - 1, ix));
-                        iy = Math.Max(vs.Y, Math.Min(vs.Y + vs.Height - 1, iy));
+                        ix = Win32.Clamp(ix, vs.X, vs.X + vs.Width - 1);
+                        iy = Win32.Clamp(iy, vs.Y, vs.Y + vs.Height - 1);
+                    }
+                    Win32.POINT testPt; testPt.X = ix; testPt.Y = iy;
+                    if (Win32.MonitorFromPoint(testPt, Win32.MONITOR_DEFAULTTONULL) == IntPtr.Zero)
+                    {
+                        IntPtr hm = Win32.MonitorFromPoint(testPt, 2u /* MONITOR_DEFAULTTONEAREST */);
+                        if (hm != IntPtr.Zero)
+                        {
+                            Win32.MONITORINFOEX mi = new Win32.MONITORINFOEX();
+                            mi.cbSize = (uint)Marshal.SizeOf(typeof(Win32.MONITORINFOEX));
+                            if (Win32.GetMonitorInfo(hm, ref mi) && mi.rcMonitor.Right > mi.rcMonitor.Left && mi.rcMonitor.Bottom > mi.rcMonitor.Top)
+                            {
+                                ix = Win32.Clamp(ix, mi.rcMonitor.Left, mi.rcMonitor.Right - 1);
+                                iy = Win32.Clamp(iy, mi.rcMonitor.Top, mi.rcMonitor.Bottom - 1);
+                            }
+                        }
                     }
                 }
 
                 if (ix != expX || iy != expY || i == steps)
                 {
+                    prevX = expX; prevY = expY;
                     SendMoveAbs(ix, iy, vs, hasVs);
-                    Win32.POINT testPt; testPt.X = ix; testPt.Y = iy;
-                    if (i < steps && Win32.MonitorFromPoint(testPt, Win32.MONITOR_DEFAULTTONULL) == IntPtr.Zero)
-                    {
-                        Win32.POINT clipped;
-                        if (Win32.GetCursorPos(out clipped)) { expX = clipped.X; expY = clipped.Y; }
-                        else { expX = ix; expY = iy; }
-                    }
-                    else { expX = ix; expY = iy; }
+                    expX = ix; expY = iy;
                     Win32.RecordExpectedCursor(expX, expY);
                 }
             }
@@ -235,7 +284,7 @@ namespace WinSshGui
 
         public static void Approach(int tx, int ty, HumanProfile p, ref SplitMix64 rng, bool allowOv)
         {
-            double[] v = p.V;
+            float[] v = p.V;
             bool tb = BeginTimer1ms();
             try
             {
@@ -247,10 +296,10 @@ namespace WinSshGui
 
         public static void ClickAtCurrent(int x, int y, bool rb, bool dbl, bool mb, HumanProfile p, ref SplitMix64 rng)
         {
-            double[] v = p.V;
+            float[] v = p.V;
             Win32.CheckPointTargetAccess(x, y);
             Win32.CheckCursorNotInterrupted(x, y);
-            uint down = mb ? 0x0020u : (rb ? 0x0008u : 0x0002u), up = mb ? 0x0040u : (rb ? 0x0010u : 0x0004u);
+            uint down = mb ? 0x0020u : (rb ? 0x0008u : 0x0002u), up = down << 1;
             int times = dbl ? 2 : 1;
             bool tb = BeginTimer1ms();
             try
@@ -259,9 +308,9 @@ namespace WinSshGui
                 {
                     if (i > 0) Win32.CheckCursorNotInterrupted(x, y);
                     bool released = false;
-                    SendMouseRaw(down, 0u);
-                    try { SleepMs(rng.LogNormalMs(v[16], 0.25, (int)v[17], (int)v[18]), false, x, y); SendMouseRaw(up, 0u); released = true; }
-                    finally { if (!released) { try { SendMouseRaw(up, 0u); } catch (Exception) { } } }
+                    Win32.SendMouseEvent(down, 0u);
+                    try { SleepMs(rng.LogNormalMs(v[16], 0.25, (int)v[17], (int)v[18]), false, x, y); Win32.SendMouseEvent(up, 0u); released = true; }
+                    finally { if (!released) { try { Win32.SendMouseEvent(up, 0u); } catch (Exception) { } } }
                     if (i == 0 && dbl)
                     {
                         uint sysDbl = Win32.GetDoubleClickTime();
@@ -277,29 +326,29 @@ namespace WinSshGui
 
         public static void DragFromCurrent(int x1, int y1, int x2, int y2, bool rb, HumanProfile p, ref SplitMix64 rng)
         {
-            double[] v = p.V;
+            float[] v = p.V;
             Win32.CheckPointTargetAccess(x1, y1);
             Win32.CheckCursorNotInterrupted(x1, y1);
-            uint down = rb ? 0x0008u : 0x0002u, up = rb ? 0x0010u : 0x0004u;
+            uint down = rb ? 0x0008u : 0x0002u, up = down << 1;
             bool tb = BeginTimer1ms(), released = false;
             try
             {
-                SendMouseRaw(down, 0u);
+                Win32.SendMouseEvent(down, 0u);
                 try
                 {
                     int grab = (int)v[21], drop = (int)v[22];
                     SleepMs(rng.LogNormalMs(grab, 0.20, Math.Max(20, grab / 2), grab * 2), true, x1, y1);
                     MoveCursor(x2, y2, p, ref rng, false, v[20]);
                     SleepMs(rng.LogNormalMs(drop, 0.20, Math.Max(15, drop / 2), drop * 2), true, x2, y2);
-                    SendMouseRaw(up, 0u);
+                    Win32.SendMouseEvent(up, 0u);
                     released = true;
                 }
-                finally { if (!released) { try { SendMouseRaw(up, 0u); } catch (Exception) { } } }
+                finally { if (!released) { try { Win32.SendMouseEvent(up, 0u); } catch (Exception) { } } }
             }
             finally { EndTimer1ms(tb); }
         }
 
-        private static void ScrollAxis(uint flag, int totalDelta, int x, int y, double[] v, ref SplitMix64 rng)
+        private static void ScrollAxis(uint flag, int totalDelta, int x, int y, float[] v, ref SplitMix64 rng)
         {
             if (totalDelta == 0) return;
             long sign = totalDelta > 0 ? 1L : -1L, rem = Math.Abs((long)totalDelta);
@@ -308,7 +357,7 @@ namespace WinSshGui
             {
                 Win32.CheckCursorNotInterrupted(x, y);
                 long chunk = Math.Min(rem, unit);
-                SendMouseRaw(flag, unchecked((uint)(int)(sign * chunk)));
+                Win32.SendMouseEvent(flag, unchecked((uint)(int)(sign * chunk)));
                 rem -= chunk;
                 if (rem > 0L) SleepMs(rng.LogNormalMs(v[32], 0.28, (int)v[33], (int)v[34]), true, x, y);
             }
@@ -316,35 +365,36 @@ namespace WinSshGui
 
         public static void ScrollAtCurrent(int x, int y, int delta, int deltaX, HumanProfile p, ref SplitMix64 rng)
         {
+            float[] v = p.V;
             Win32.CheckPointTargetAccess(x, y);
             Win32.CheckCursorNotInterrupted(x, y);
             bool tb = BeginTimer1ms();
             try
             {
-                ScrollAxis(0x0800u, delta, x, y, p.V, ref rng);
-                ScrollAxis(0x01000u, deltaX, x, y, p.V, ref rng);
+                ScrollAxis(0x0800u, delta, x, y, v, ref rng);
+                if (delta != 0 && deltaX != 0) SleepMs(rng.LogNormalMs(v[32], 0.28, (int)v[33], (int)v[34]), true, x, y);
+                ScrollAxis(0x01000u, deltaX, x, y, v, ref rng);
                 Win32.RecordExpectedCursor(x, y);
             }
             finally { EndTimer1ms(tb); }
         }
 
-        private static void SendSingleKeyWithDwell(Win32.INPUT down, Win32.INPUT up, int dwellMs)
+        private static void SendSingleKeyWithDwell(Win32.INPUT d, Win32.INPUT u, int ms)
         {
             bool released = false;
-            Win32.SendInputsChecked(new Win32.INPUT[] { down });
-            try { SleepMs(dwellMs, false, 0, 0); Win32.SendInputsChecked(new Win32.INPUT[] { up }); released = true; }
-            finally { if (!released) { try { Win32.SendInputsChecked(new Win32.INPUT[] { up }); } catch (Exception) { } } }
+            Win32.SendOneInput(d);
+            try { SleepMs(ms, false, 0, 0); Win32.SendOneInput(u); released = true; }
+            finally { if (!released) { try { Win32.SendOneInput(u); } catch (Exception) { } } }
         }
 
         public static void TypeText(string text, HumanProfile p, ref SplitMix64 rng)
         {
             if (string.IsNullOrEmpty(text)) return;
-            double[] v = p.V;
+            float[] v = p.V;
             Win32.EnsureThreadDpiAware();
-            bool trackCur = false;
-            int curX = 0, curY = 0;
             Win32.POINT pt;
-            if (Win32.GetCursorPos(out pt)) { curX = pt.X; curY = pt.Y; trackCur = true; }
+            bool trackCur = Win32.GetCursorPos(out pt);
+            int curX = trackCur ? pt.X : 0, curY = trackCur ? pt.Y : 0;
 
             double baseFlight = Math.Max(15.0, (12000.0 / v[23]) - v[24]);
             int fMin = Math.Max(12, (int)Math.Round(baseFlight * 0.35)), fMaxBase = Math.Max(fMin + 40, (int)Math.Round(baseFlight * 3.2));
@@ -385,9 +435,15 @@ namespace WinSshGui
 
                     double fMed = baseFlight * wordMult;
                     char curL = char.ToLowerInvariant(c), nxtL = char.ToLowerInvariant(nextC);
-                    if (nxtL == curL && !char.IsWhiteSpace(nextC)) fMed *= 0.80;
-                    else if (CommonDigraphs.IndexOf("|" + curL + nxtL + "|", StringComparison.Ordinal) >= 0) fMed *= 0.85;
-                    if (char.IsUpper(nextC) || ShiftedSymbols.IndexOf(nextC) >= 0) fMed *= 1.20;
+                    if (nxtL == curL && !char.IsWhiteSpace(nextC) && !char.IsSurrogate(c)) fMed *= 0.80;
+                    else
+                    {
+                        string dg = "thheineranreonatenndtiesorteofedisitalarsttontngsehaasouiolevecomedehiriroicneea" +
+                                    "racelichllbemasiomurстнотонаеновниравокорооспопрералоргонеет";
+                        for (int di = 0; di < dg.Length; di += 2)
+                            if (dg[di] == curL && dg[di + 1] == nxtL) { fMed *= 0.85; break; }
+                    }
+                    if (char.IsUpper(nextC) || "~!@#$%^&*()_+{}|:\"<>?".IndexOf(nextC) >= 0) fMed *= 1.20;
                     if (nextC == ' ' || char.IsPunctuation(nextC)) fMed *= 1.35;
 
                     int flight = rng.LogNormalMs(fMed, 0.30, fMin, Math.Max(fMaxBase, (int)Math.Round(fMed * 2.2)));
@@ -407,26 +463,26 @@ namespace WinSshGui
         public static void SendVkCombo(ushort[] vks, HumanProfile p, ref SplitMix64 rng)
         {
             if (vks == null || vks.Length == 0) return;
-            double[] v = p.V;
+            float[] v = p.V;
             bool tb = BeginTimer1ms();
             int pressed = 0, n = vks.Length;
             try
             {
                 for (int i = 0; i < n - 1; i++)
                 {
-                    Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], false) });
+                    SendVk(vks[i], false);
                     pressed = i + 1;
                     SleepMs(rng.LogNormalMs(v[24] * 0.65, 0.25, 18, 95), false, 0, 0);
                 }
-                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[n - 1], false) });
+                SendVk(vks[n - 1], false);
                 pressed = n;
                 SleepMs(rng.LogNormalMs(v[24], 0.25, (int)v[25], (int)v[26]), false, 0, 0);
-                Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[n - 1], true) });
+                SendVk(vks[n - 1], true);
                 pressed = n - 1;
                 for (int i = n - 2; i >= 0; i--)
                 {
                     SleepMs(rng.LogNormalMs(v[24] * 0.50, 0.25, 14, 75), false, 0, 0);
-                    Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], true) });
+                    SendVk(vks[i], true);
                     pressed = i;
                 }
             }
@@ -434,21 +490,32 @@ namespace WinSshGui
             {
                 for (int i = pressed - 1; i >= 0; i--)
                 {
-                    try { Win32.SendInputsChecked(new Win32.INPUT[] { Win32.MakeVkInput(vks[i], true) }); }
+                    try { SendVk(vks[i], true); }
                     catch (Exception) { }
                 }
                 EndTimer1ms(tb);
             }
         }
 
-        public static void SleepPause(HumanProfile p, ref SplitMix64 rng, bool prePaste)
+        public static void SleepPause(HumanProfile p, ref SplitMix64 rng, int mode)
         {
-            double[] v = p.V;
+            float[] v = p.V;
+            int ms;
+            if (mode == 1) ms = rng.LogNormalMs(v[13] * 2.0, 0.25, 50, 280);
+            else if (mode == 2)
+            {
+                int lo = p.Idx == 0 ? 30 : (p.Idx == 1 ? 70 : 130);
+                int hi = p.Idx == 0 ? 60 : (p.Idx == 1 ? 150 : 260);
+                ms = rng.LogNormalMs((lo + hi) * 0.48, 0.25, lo, hi);
+            }
+            else ms = rng.LogNormalMs(v[13], 0.28, (int)v[14], (int)v[15]);
+            Win32.EnsureThreadDpiAware();
+            Win32.POINT cur;
             bool tb = BeginTimer1ms();
             try
             {
-                int ms = prePaste ? rng.LogNormalMs(v[13] * 2.0, 0.25, 50, 280) : rng.LogNormalMs(v[13], 0.28, (int)v[14], (int)v[15]);
-                SleepMs(ms, false, 0, 0);
+                if (Win32.GetCursorPos(out cur)) SleepMs(ms, true, cur.X, cur.Y);
+                else SleepMs(ms, false, 0, 0);
             }
             finally { EndTimer1ms(tb); }
         }

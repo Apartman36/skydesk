@@ -369,6 +369,11 @@ namespace WinSshGui
                 throw new AgentException("input_blocked", "SendInput blocked", (int)sent, (int)expected);
         }
 
+        internal static void SendOneInput(INPUT inp)
+        {
+            SendInputsChecked(new INPUT[] { inp });
+        }
+
         internal static INPUT MakeMouseInput(int dx, int dy, uint f, uint md)
         {
             INPUT i = new INPUT();
@@ -376,9 +381,16 @@ namespace WinSshGui
             return i;
         }
 
-        private static void SendMouseEvent(uint f, uint md)
+        internal static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+        internal static int NormAbs(int c, int origin, int size)
         {
-            SendInputsChecked(new INPUT[] { MakeMouseInput(0, 0, f, md) });
+            return Clamp((int)Math.Floor((((c - origin) + 0.5) * 65536.0) / size), 0, 65535);
+        }
+
+        internal static void SendMouseEvent(uint f, uint md)
+        {
+            SendOneInput(MakeMouseInput(0, 0, f, md));
         }
 
         internal static void SetCursorChecked(int x, int y)
@@ -392,11 +404,11 @@ namespace WinSshGui
             ValidatePointOnMonitor(x, y);
             CheckPointTargetAccess(x, y);
             uint down = mb ? 0x0020u : (rb ? 0x0008u : 0x0002u);
-            uint up = mb ? 0x0040u : (rb ? 0x0010u : 0x0004u);
+            uint up = down << 1;
             Rectangle vs = GetVirtualScreenBounds();
             bool atomic = vs.Width > 0 && vs.Height > 0;
-            int nx = atomic ? Math.Max(0, Math.Min(65535, (int)Math.Floor((((x - vs.X) + 0.5) * 65536.0) / vs.Width))) : 0;
-            int ny = atomic ? Math.Max(0, Math.Min(65535, (int)Math.Floor((((y - vs.Y) + 0.5) * 65536.0) / vs.Height))) : 0;
+            int nx = atomic ? NormAbs(x, vs.X, vs.Width) : 0;
+            int ny = atomic ? NormAbs(y, vs.Y, vs.Height) : 0;
             if (!atomic) { SetCursorChecked(x, y); Thread.Sleep(25); }
             uint mf = 0xC001u; // MOUSEEVENTF_MOVE | ABSOLUTE | VIRTUALDESK
             int times = dbl ? 2 : 1;
@@ -415,10 +427,10 @@ namespace WinSshGui
             ValidatePointOnMonitor(x1, y1);
             ValidatePointOnMonitor(x2, y2);
             CheckPointTargetAccess(x1, y1);
-            steps = Math.Max(2, Math.Min(100, steps));
-            ms = Math.Max(5, Math.Min(200, ms));
+            steps = Clamp(steps, 2, 100);
+            ms = Clamp(ms, 5, 200);
             uint down = rb ? 0x0008u : 0x0002u;
-            uint up = rb ? 0x0010u : 0x0004u;
+            uint up = down << 1;
 
             SetCursorChecked(x1, y1);
             int expX = x1;

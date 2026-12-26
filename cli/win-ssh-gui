@@ -36,9 +36,9 @@ SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
 HUMAN_PROFILES = ("off", "subtle", "natural", "casual")
 _HUMAN_TIMEOUT_PARAMS = {
-    "subtle": {"mouse": 1500, "drag": 2200, "key": 350, "char": 150, "sent": 90, "scroll": 80, "paste": 1000},
-    "natural": {"mouse": 2500, "drag": 4500, "key": 600, "char": 240, "sent": 260, "scroll": 150, "paste": 1800},
-    "casual": {"mouse": 3500, "drag": 6500, "key": 900, "char": 360, "sent": 380, "scroll": 210, "paste": 2600},
+    "subtle": {"mouse": 1500, "drag": 2200, "key": 350, "char": 150, "sent": 90, "scroll": 80, "paste": 1000, "gap": 60},
+    "natural": {"mouse": 2500, "drag": 4500, "key": 600, "char": 240, "sent": 260, "scroll": 150, "paste": 1800, "gap": 150},
+    "casual": {"mouse": 3500, "drag": 6500, "key": 900, "char": 360, "sent": 380, "scroll": 210, "paste": 2600, "gap": 260},
 }
 _FALLBACK_SOCK_DIR = None
 _AUTO_INIT_LOCK = threading.Lock()
@@ -629,10 +629,22 @@ def normalize_batch_steps(steps: list) -> list:
     return out
 
 
+def _step_truthy_for_csharp(val) -> bool:
+    """Fail-closed truthiness check matching C# Convert.ToBoolean coercions."""
+    if val is None or val is False:
+        return False
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return val.strip().lower() not in ("", "0", "0.0", "false")
+    return True
+
+
 def estimate_batch_timeout(steps: list, human: str = "off") -> int:
     top_human = normalize_human_profile(human, default="off")
     total_ms = 0
     wait_budget_ms = 0
+    prev_act = None
     for st in steps:
         if not isinstance(st, dict):
             continue
@@ -642,6 +654,9 @@ def estimate_batch_timeout(steps: list, human: str = "off") -> int:
             step_h = normalize_human_profile(raw_step_h, default=top_human) if raw_step_h is not None else top_human
         except ValueError:
             step_h = top_human
+        if prev_act is not None and step_h != "off" and prev_act != "wait_for" and act != "wait_for":
+            total_ms += _HUMAN_TIMEOUT_PARAMS[step_h]["gap"]
+        prev_act = act
         if act == "sleep":
             total_ms += _clamp_wait_ms(st.get("ms", 300), 300)
         elif act == "wait_for":
@@ -665,9 +680,10 @@ def estimate_batch_timeout(steps: list, human: str = "off") -> int:
             drag_base = steps_n * step_ms + 250 if step_h == "off" else estimate_human_extra_ms("drag", step_h)
             total_ms += drag_base + _clamp_wait_ms(st.get("wait_ms", 250), 250)
         elif act == "type":
-            txt_str = str(st.get("text", ""))
+            raw_txt = st.get("text")
+            txt_str = "" if raw_txt is None else str(raw_txt)
             txt_len = len(txt_str)
-            is_paste = bool(st.get("paste"))
+            is_paste = _step_truthy_for_csharp(st.get("paste"))
             h_extra = estimate_human_extra_ms(
                 "type",
                 step_h,
@@ -675,8 +691,8 @@ def estimate_batch_timeout(steps: list, human: str = "off") -> int:
                 text_len=txt_len,
                 paste=is_paste,
                 uia_index=_safe_int(st.get("uia_index", 0), 0),
-                clear=bool(st.get("clear")),
-                press_enter=bool(st.get("press_enter")),
+                clear=_step_truthy_for_csharp(st.get("clear")),
+                press_enter=_step_truthy_for_csharp(st.get("press_enter")),
             )
             if is_paste:
                 paste_delay = min(1000, max(50, _safe_int(st.get("paste_delay_ms", 150), 150)))
@@ -2130,6 +2146,13 @@ def execute_click_uia(
             "error_code": "invalid_argument",
             "error": str(exc),
         }
+    if human_seed is not None and (isinstance(human_seed, bool) or not isinstance(human_seed, int)):
+        return {
+            "ok": False,
+            "action": "click_uia",
+            "error_code": "invalid_argument",
+            "error": f"Invalid human_seed: {human_seed!r} (expected integer)",
+        }
     if timeout is None:
         timeout = calc_action_timeout(
             wait_ms,
@@ -2775,6 +2798,20 @@ def main(argv=None) -> int:
             print(json.dumps({"ok": False, "error": f"Invalid batch JSON: {exc}"}, ensure_ascii=False))
             return 2
         norm_steps = normalize_batch_steps(steps)
+        for idx, st in enumerate(norm_steps):
+            if not isinstance(st, dict):
+                print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": f"batch step {idx} must be an object"}, ensure_ascii=False))
+                return 2
+            if "human" in st and st["human"] is not None:
+                raw_sh = st["human"]
+                if not isinstance(raw_sh, str) or raw_sh.strip().lower() not in HUMAN_PROFILES:
+                    print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": f"batch step {idx} invalid human profile: {raw_sh!r}"}, ensure_ascii=False))
+                    return 2
+            if "human_seed" in st and st["human_seed"] is not None:
+                raw_ss = st["human_seed"]
+                if isinstance(raw_ss, bool) or not isinstance(raw_ss, int):
+                    print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": f"batch step {idx} invalid human_seed: {raw_ss!r}"}, ensure_ascii=False))
+                    return 2
         payload = {"action": "batch", "steps": norm_steps}
         try:
             apply_expect_target_fields(payload, args)
