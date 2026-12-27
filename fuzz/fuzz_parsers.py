@@ -190,6 +190,34 @@ def _fuzz_mcp_coords_and_args(fdp: atheris.FuzzedDataProvider) -> None:
             except (KeyError, ValueError, TypeError, mcp_mod._ToolDisabledError):
                 pass
 
+        # Fuzz human-input profile resolution and payload application
+        try:
+            eff_h = mcp_mod._resolve_human_arg(parsed)
+            assert eff_h in mcp_mod.HUMAN_PROFILES
+        except (ValueError, TypeError):
+            pass
+
+        try:
+            h_payload = {}
+            eff_h2 = mcp_mod._apply_human_arg(h_payload, parsed)
+            assert eff_h2 in mcp_mod.HUMAN_PROFILES
+            if eff_h2 == "off":
+                assert "human" not in h_payload
+            else:
+                assert h_payload.get("human") == eff_h2
+            if "human_seed" in h_payload:
+                assert mcp_mod._is_strict_int(h_payload["human_seed"])
+        except (KeyError, ValueError, TypeError):
+            pass
+
+        # Fuzz synthetic step-level human/human_seed validation inside batch policy
+        cand_h = fdp.ConsumeUnicodeNoSurrogates(24)
+        cand_seed = fdp.ConsumeIntInRange(-100000, 100000) if fdp.ConsumeBool() else fdp.ConsumeUnicodeNoSurrogates(16)
+        try:
+            mcp_mod._validate_batch_steps_policy([{"action": "click", "x": 10, "y": 20, "human": cand_h, "human_seed": cand_seed}])
+        except (ValueError, TypeError):
+            pass
+
         ok, blocks = mcp_mod.response_to_content(parsed)
         assert isinstance(ok, bool) and isinstance(blocks, list) and len(blocks) >= 1
         tool_name = fdp.ConsumeUnicodeNoSurrogates(32)

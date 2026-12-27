@@ -153,16 +153,24 @@ namespace WinSshGui
             Win32.SendOneInput(Win32.MakeVkInput(vk, up));
         }
 
-        private static void CheckCursorNotInterruptedLagSafe(int expX, int expY, int prevX, int prevY)
+        private static void CheckCursorNotInterruptedLagSafe(int expX, int expY, int prevX, int prevY, double moveDist)
         {
             Win32.EnsureThreadDpiAware();
             Win32.POINT cur;
             if (!Win32.GetCursorPos(out cur)) return;
+            long threshSq = (long)Win32.USER_INTERRUPT_PX * Win32.USER_INTERRUPT_PX;
             long dx = (long)cur.X - expX, dy = (long)cur.Y - expY;
-            if (dx * dx + dy * dy > (long)Win32.USER_INTERRUPT_PX * Win32.USER_INTERRUPT_PX)
+            if (dx * dx + dy * dy > threshSq)
             {
                 long pdx = (long)cur.X - prevX, pdy = (long)cur.Y - prevY;
-                if (pdx * pdx + pdy * pdy <= 16L) Thread.Sleep(2);
+                int retries = (moveDist >= 2600.0) ? 3 : ((pdx * pdx + pdy * pdy <= 16L) ? 2 : 0);
+                for (int r = 0; r < retries; r++)
+                {
+                    Thread.Sleep(2);
+                    if (!Win32.GetCursorPos(out cur)) return;
+                    dx = (long)cur.X - expX; dy = (long)cur.Y - expY;
+                    if (dx * dx + dy * dy <= threshSq) return;
+                }
                 Win32.CheckCursorNotInterrupted(expX, expY);
             }
         }
@@ -247,7 +255,14 @@ namespace WinSshGui
                 }
                 uProg[k] = (cum += vk);
             }
-            for (int k = 1; k < steps; k++) uProg[k] /= cum;
+            if (cum > 0.0)
+            {
+                for (int k = 1; k < steps; k++) uProg[k] /= cum;
+            }
+            else
+            {
+                for (int k = 1; k < steps; k++) uProg[k] = (double)k / steps;
+            }
             uProg[steps] = 1.0;
 
             // Ornstein-Uhlenbeck lateral drift + 8-12 Hz physiological tremor
@@ -270,7 +285,7 @@ namespace WinSshGui
                 long now = Stopwatch.GetTimestamp();
                 if (i < steps && now >= targetTicks + stepTicks) continue;
                 if (now < targetTicks) WaitUntilTicks(targetTicks);
-                CheckCursorNotInterruptedLagSafe(expX, expY, prevX, prevY);
+                CheckCursorNotInterruptedLagSafe(expX, expY, prevX, prevY, dist);
 
                 int ix, iy;
                 if (i == steps) { ix = tx; iy = ty; }
