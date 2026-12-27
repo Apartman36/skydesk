@@ -164,7 +164,7 @@ namespace WinSshGui
             if (dx * dx + dy * dy > threshSq)
             {
                 long pdx = (long)cur.X - prevX, pdy = (long)cur.Y - prevY;
-                int retries = (moveDist >= 2600.0) ? 3 : ((pdx * pdx + pdy * pdy <= 16L) ? 2 : 0);
+                int retries = (moveDist >= 2600.0) ? 3 : ((moveDist >= 1200.0 || (pdx * pdx + pdy * pdy <= 16L)) ? 2 : 0);
                 for (int r = 0; r < retries; r++)
                 {
                     Thread.Sleep(2);
@@ -457,6 +457,7 @@ namespace WinSshGui
                     char c = text[i];
                     if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') continue;
                     if (trackCur) Win32.CheckCursorNotInterrupted(curX, curY);
+                    else Win32.CheckHardwareKillSwitch();
 
                     int dwell = rng.LogNormalMs(v[24], 0.25, (int)v[25], (int)v[26]);
                     if (c == '\n' || c == '\r' || c == '\t')

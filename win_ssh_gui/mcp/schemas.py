@@ -38,6 +38,7 @@ ERROR_HINTS = {
     "window_not_found": ("No visible window matched query; check open_windows or call win_gui_status to list open windows.", True),
     "window_minimized": ("Target window is minimized; call win_gui_focus(state='restore') before PrintWindow capture.", True),
     "element_not_found": ("UI element not found; call win_gui_shot(annotate=true) or win_gui_uia to inspect elements.", True),
+    "pattern_failed": ("UIA pattern invoked but failed/timed out; fallback click skipped to prevent double-action. Inspect state with win_gui_shot.", True),
     "wait_timeout": ("Condition was not met before timeout_ms; call win_gui_shot to inspect current state.", True),
     "capture_failed": ("Screen or window capture failed (possible UIPI/protected surface); retry or capture foreground.", True),
     "server_busy": ("Listener reached max concurrent connections; retry shortly.", True),
@@ -158,48 +159,50 @@ STRUCTURED_OUTPUT_TOOLS = frozenset({
 HUMAN_PROFILES = ("off", "subtle", "natural", "casual")
 
 HUMAN_SCHEMA_PROPERTIES = {
-    "human": {"type": "string", "enum": list(HUMAN_PROFILES), "description": "Human pacing."},
+    "human": {"type": "string", "enum": list(HUMAN_PROFILES), "description": "Pace."},
 }
 
 GUARD_SCHEMA_PROPERTIES = {
-    "expected_layout_hash": {"type": "string", "description": "Layout hash."},
+    "expected_layout_hash": {"type": "string", "description": "Hash."},
 }
 
 TARGET_GUARD_SCHEMA_PROPERTIES = {
-    "expect_process": {"type": "string", "description": "Target process."},
+    "expect_process": {"type": "string", "description": "Proc."},
+    "strict_window_bounds": {"type": "boolean", "description": "Rect."},
+    "ensure_en_layout": {"type": "boolean", "description": "EN kb."},
 }
 
 BATCH_TARGET_GUARD_EXTRA_PROPERTIES = {
-    "expect_pid": {"type": "integer", "minimum": 0, "description": "Target PID."},
-    "expect_hwnd": {"type": "integer", "minimum": 0, "description": "Target HWND."},
+    "expect_pid": {"type": "integer", "minimum": 0, "description": "Tgt PID."},
+    "expect_hwnd": {"type": "integer", "minimum": 0, "description": "HWND."},
 }
 
 COORD_SPACE_SCHEMA_PROPERTIES = {
-    "coord_space": {"type": "string", "enum": ["screen", "shot"], "description": "screen|shot."},
+    "coord_space": {"type": "string", "enum": ["screen", "shot"], "description": "Space."},
 }
 
 WINDOW_SELECTOR_SCHEMA_PROPERTIES = {
-    "process": {"type": "string", "description": "Proc name."},
-    "title_regex": {"type": "string", "description": "Title rx."},
-    "exclude_title": {"type": "string", "description": "Excl title."},
-    "exclude_process": {"type": "string", "description": "Excl proc."},
-    "hwnd": {"type": "integer", "minimum": 0, "description": "Win HWND."},
+    "process": {"type": "string", "description": "Proc."},
+    "title_regex": {"type": "string", "description": "Regex."},
+    "exclude_title": {"type": "string", "description": "No ttl."},
+    "exclude_process": {"type": "string", "description": "No prc."},
+    "hwnd": {"type": "integer", "minimum": 0, "description": "HWND."},
 }
 
 POST_SHOT_SCHEMA_PROPERTIES = {
-    "want_shot": {"type": "boolean", "description": "Return shot."},
+    "want_shot": {"type": "boolean", "description": "Shot."},
 }
 
 OUTPUT_SCHEMA_PING = {
     "type": "object",
     "required": ["ok"],
     "properties": {
-        "ok": {"type": "boolean", "description": "Success flag."},
-        "version": {"type": "string", "description": "Listener version."},
-        "pid": {"type": "integer", "description": "Listener PID."},
-        "ram_mb": {"type": "number", "description": "Working set MB."},
-        "locked": {"type": "boolean", "description": "Locked state."},
-        "layout_hash": {"type": "string", "description": "Layout hash."},
+        "ok": {"type": "boolean", "description": "OK flag."},
+        "version": {"type": "string", "description": "Version."},
+        "pid": {"type": "integer", "description": "Proc PID."},
+        "ram_mb": {"type": "number", "description": "RAM in MB."},
+        "locked": {"type": "boolean", "description": "Locked."},
+        "layout_hash": {"type": "string", "description": "Layout."},
     },
 }
 
@@ -207,12 +210,12 @@ OUTPUT_SCHEMA_STATUS = {
     "type": "object",
     "required": ["ok"],
     "properties": {
-        "ok": {"type": "boolean", "description": "Success flag."},
-        "locked": {"type": "boolean", "description": "Locked state."},
-        "layout_hash": {"type": "string", "description": "Layout hash."},
-        "screen": {"type": "object", "description": "Caret telemetry."},
-        "monitors": {"type": "array", "items": {"type": "object"}, "description": "Monitors & DPI."},
-        "windows": {"type": "array", "items": {"type": "object"}, "description": "Visible windows."},
+        "ok": {"type": "boolean", "description": "OK flag."},
+        "locked": {"type": "boolean", "description": "Locked."},
+        "layout_hash": {"type": "string", "description": "Layout."},
+        "screen": {"type": "object", "description": "Screen info."},
+        "monitors": {"type": "array", "items": {"type": "object"}, "description": "Monitors."},
+        "windows": {"type": "array", "items": {"type": "object"}, "description": "Windows."},
     },
 }
 
@@ -220,11 +223,12 @@ OUTPUT_SCHEMA_UIA = {
     "type": "object",
     "required": ["ok"],
     "properties": {
-        "ok": {"type": "boolean", "description": "Success flag."},
-        "elements": {"type": "array", "items": {"type": "object"}, "description": "UIA controls."},
-        "truncated": {"type": "boolean", "description": "Hit element cap."},
-        "timed_out": {"type": "boolean", "description": "Hit timeout."},
-        "uia_backend": {"type": "string", "description": "Backend name."},
+        "ok": {"type": "boolean", "description": "OK flag."},
+        "elements": {"type": "array", "items": {"type": "object"}, "description": "UIA items."},
+        "truncated": {"type": "boolean", "description": "Hit cap."},
+        "timed_out": {"type": "boolean", "description": "Timed out."},
+        "uia_backend": {"type": "string", "description": "Backend."},
+        "dedup_omitted": {"type": "integer", "description": "Omitted dups."},
     },
 }
 
@@ -232,11 +236,11 @@ OUTPUT_SCHEMA_CLIPBOARD = {
     "type": "object",
     "required": ["ok"],
     "properties": {
-        "ok": {"type": "boolean", "description": "Success flag."},
-        "mode": {"type": "string", "enum": ["get", "set"], "description": "Clipboard mode."},
-        "text": {"type": "string", "description": "Clipboard text."},
-        "clipboard_len": {"type": "integer", "description": "Char length."},
-        "verified": {"type": "boolean", "description": "Write verified."},
+        "ok": {"type": "boolean", "description": "OK flag."},
+        "mode": {"type": "string", "enum": ["get", "set"], "description": "Clip mode."},
+        "text": {"type": "string", "description": "Clip text."},
+        "clipboard_len": {"type": "integer", "description": "Text len."},
+        "verified": {"type": "boolean", "description": "Verified."},
     },
 }
 
@@ -320,7 +324,7 @@ TOOLS = [
     {
         "name": "win_gui_ping",
         "title": "Ping Listener",
-        "description": "Fast listener health check returning version, PID, RAM, and lock state.",
+        "description": "Listener health check: version, PID, RAM, lock.",
         "annotations": ANNOT_READ_ONLY,
         "inputSchema": {"type": "object", "properties": {}},
         "outputSchema": OUTPUT_SCHEMA_PING,
@@ -328,7 +332,7 @@ TOOLS = [
     {
         "name": "win_gui_status",
         "title": "Desktop Status",
-        "description": "Inspect lock state, layout_hash, monitors with DPI, caret focus, and visible windows.",
+        "description": "Lock, layout_hash, monitors/DPI, caret, windows.",
         "annotations": ANNOT_READ_ONLY,
         "inputSchema": {"type": "object", "properties": {}},
         "outputSchema": OUTPUT_SCHEMA_STATUS,
@@ -336,20 +340,20 @@ TOOLS = [
     {
         "name": "win_gui_shot",
         "title": "Capture Screenshot",
-        "description": "Capture screen, active window, region, or occluded window (PrintWindow); annotate=true adds SoM.",
+        "description": "Capture screen, window, or region; annotate adds SoM.",
         "annotations": ANNOT_READ_ONLY,
         "inputSchema": {
             "type": "object",
             "properties": _with_window_selector_props({
-                "png": {"type": "boolean", "description": "PNG format."},
-                "monitor": {"type": "integer", "minimum": -1, "description": "Mon (-1 main)."},
-                "virtual_screen": {"type": "boolean", "description": "All monitors."},
-                "active_window": {"type": "boolean", "description": "Active win."},
-                "window": {"type": "string", "description": "Window query."},
-                "region": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "Rect [x,y,w,h]."},
-                "max_width": {"type": "integer", "minimum": 0, "description": "Max width px."},
-                "quality": {"type": "integer", "minimum": 1, "maximum": 100, "description": "JPEG 1..100."},
-                "annotate": {"type": "boolean", "description": "SoM badges."},
+                "png": {"type": "boolean", "description": "Use PNG."},
+                "monitor": {"type": "integer", "minimum": -1, "description": "Mon idx."},
+                "virtual_screen": {"type": "boolean", "description": "All mons."},
+                "active_window": {"type": "boolean", "description": "Fg window."},
+                "window": {"type": "string", "description": "Win query."},
+                "region": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "[x,y,w,h]."},
+                "max_width": {"type": "integer", "minimum": 0, "description": "Max w px."},
+                "quality": {"type": "integer", "minimum": 1, "maximum": 100, "description": "JPG 1..100."},
+                "annotate": {"type": "boolean", "description": "SoM tags."},
                 "annotate_max": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Max SoM."},
                 "if_changed_from": {"type": "string", "description": "Skip hash."},
                 "redact_passwords": {"type": "boolean", "description": "Mask pwds."},
@@ -360,7 +364,7 @@ TOOLS = [
     {
         "name": "win_gui_uia",
         "title": "Inspect UIA Tree",
-        "description": "List foreground UIA controls via CUIAutomation8 (accelerator_key & access_key; passwords redacted).",
+        "description": "List foreground UIA controls (accelerator_key, access_key; pwds redacted).",
         "annotations": ANNOT_READ_ONLY,
         "inputSchema": {
             "type": "object",
@@ -377,21 +381,21 @@ TOOLS = [
     {
         "name": "win_gui_wait_for",
         "title": "Wait for Condition",
-        "description": "Wait until predicates match (window open/active/closed, UIA text, frame change, stable_frames).",
+        "description": "Wait for window, UIA text, frame change, or stable_frames.",
         "annotations": ANNOT_READ_ONLY,
         "inputSchema": {
             "type": "object",
             "properties": _with_shot_props(_with_window_selector_props({
-                "window_title": {"type": "string", "description": "Win query."},
-                "active_window": {"type": "string", "description": "Focus query."},
-                "window_closed": {"type": "string", "description": "Closed query."},
-                "uia_text": {"type": "string", "description": "UIA query."},
+                "window_title": {"type": "string", "description": "Win title."},
+                "active_window": {"type": "string", "description": "Fg title."},
+                "window_closed": {"type": "string", "description": "Closed win."},
+                "uia_text": {"type": "string", "description": "UIA text."},
                 "role": {"type": "string", "enum": UIA_ROLE_ENUM, "description": "UIA role."},
-                "frame_change": {"type": "boolean", "description": "Pixel change."},
+                "frame_change": {"type": "boolean", "description": "Frame diff."},
                 "from_frame_hash": {"type": "string", "description": "Base hash."},
                 "stable_frames": {"type": "integer", "minimum": 2, "maximum": 20, "description": "Stable N."},
-                "region": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "Watch rect."},
-                "timeout_ms": {"type": "integer", "minimum": 200, "maximum": 30000, "description": "Timeout ms."},
+                "region": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "[x,y,w,h]."},
+                "timeout_ms": {"type": "integer", "minimum": 200, "maximum": 30000, "description": "Max ms."},
                 "poll_ms": {"type": "integer", "minimum": 50, "maximum": 2000, "description": "Poll ms."},
             })),
         },
@@ -399,21 +403,21 @@ TOOLS = [
     {
         "name": "win_gui_focus",
         "title": "Manage Window",
-        "description": "Focus, maximize, minimize, restore, resize, or close a window (no multi-close).",
+        "description": "Focus, maximize, minimize, restore, resize, close.",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",
             "properties": _with_guard_and_shot_props(_with_window_selector_props({
                 "query": {"type": "string", "description": "Win query."},
-                "state": {"type": "string", "enum": ["focus", "maximize", "minimize", "restore", "close"], "description": "Win action."},
-                "rect": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "Rect [x,y,w,h]."},
+                "state": {"type": "string", "enum": ["focus", "maximize", "minimize", "restore", "close"], "description": "Action."},
+                "rect": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "[x,y,w,h]."},
             })),
         },
     },
     {
         "name": "win_gui_click",
         "title": "Click Desktop",
-        "description": "Click (x,y) in screen/shot coords or SoM uia_index (left/right/dbl/mid).",
+        "description": "Click (x,y) in screen/shot or SoM uia_index.",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",
@@ -426,25 +430,25 @@ TOOLS = [
                 "right": {"type": "boolean", "description": "Right btn."},
                 "double": {"type": "boolean", "description": "Double click."},
                 "middle": {"type": "boolean", "description": "Mid btn."},
-                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait ms."},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait."},
             }),
         },
     },
     {
         "name": "win_gui_click_uia",
         "title": "Click UIA Element",
-        "description": "Find a foreground UIA element by Name/Id and invoke pattern or click its center.",
+        "description": "Find UIA element by Name/Id and invoke pattern or click.",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",
             "properties": _with_target_guard_and_shot_props({
                 "query": {"type": "string", "minLength": 1, "description": "UIA query."},
                 "role": {"type": "string", "enum": UIA_ROLE_ENUM, "description": "UIA role."},
-                "pattern": {"type": "string", "enum": UIA_PATTERN_ENUM, "description": "UIA pattern."},
-                "right": {"type": "boolean", "description": "Right button."},
-                "double": {"type": "boolean", "description": "Double click."},
-                "middle": {"type": "boolean", "description": "Middle button."},
-                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait ms."},
+                "pattern": {"type": "string", "enum": UIA_PATTERN_ENUM, "description": "Pattern."},
+                "right": {"type": "boolean", "description": "Right btn."},
+                "double": {"type": "boolean", "description": "Dbl click."},
+                "middle": {"type": "boolean", "description": "Mid btn."},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait."},
             }),
             "required": ["query"],
         },
@@ -452,19 +456,19 @@ TOOLS = [
     {
         "name": "win_gui_drag",
         "title": "Drag Mouse",
-        "description": "Drag from (x1,y1) to (x2,y2) in screen/shot coords with kill-switch.",
+        "description": "Drag (x1,y1)->(x2,y2) in screen/shot coords.",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",
             "properties": _with_target_guard_and_shot_props({
-                "x1": {"type": "integer", "description": "Start X px."},
-                "y1": {"type": "integer", "description": "Start Y px."},
+                "x1": {"type": "integer", "description": "Start X."},
+                "y1": {"type": "integer", "description": "Start Y."},
                 "x2": {"type": "integer", "description": "End X px."},
                 "y2": {"type": "integer", "description": "End Y px."},
                 **COORD_SPACE_SCHEMA_PROPERTIES,
-                "steps": {"type": "integer", "minimum": 2, "maximum": 100, "description": "Steps 2..100."},
-                "right": {"type": "boolean", "description": "Right hold."},
-                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait ms."},
+                "steps": {"type": "integer", "minimum": 2, "maximum": 100, "description": "2..100."},
+                "right": {"type": "boolean", "description": "Right btn."},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait."},
             }),
             "required": ["x1", "y1", "x2", "y2"],
         },
@@ -472,7 +476,7 @@ TOOLS = [
     {
         "name": "win_gui_scroll",
         "title": "Scroll Wheel",
-        "description": "Scroll delta/delta_x at (x,y) in screen or shot coordinates.",
+        "description": "Scroll delta/delta_x at (x,y) in screen/shot.",
         "annotations": ANNOT_SCROLL_OP,
         "inputSchema": {
             "type": "object",
@@ -482,7 +486,7 @@ TOOLS = [
                 **COORD_SPACE_SCHEMA_PROPERTIES,
                 "delta": {"type": "integer", "description": "Vert delta."},
                 "delta_x": {"type": "integer", "description": "Horiz delta."},
-                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait ms."},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait."},
             }),
             "required": ["x", "y"],
         },
@@ -490,7 +494,7 @@ TOOLS = [
     {
         "name": "win_gui_type",
         "title": "Type or Paste Text",
-        "description": "Type Unicode text or paste via clipboard (restores prior clipboard).",
+        "description": "Type Unicode text or paste via clipboard.",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",
@@ -501,7 +505,7 @@ TOOLS = [
                 "clear": {"type": "boolean", "description": "Clear first."},
                 "paste": {"type": "boolean", "description": "Use clip."},
                 "press_enter": {"type": "boolean", "description": "Send Enter."},
-                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait ms."},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait."},
             }),
             "required": ["text"],
         },
@@ -509,13 +513,13 @@ TOOLS = [
     {
         "name": "win_gui_key",
         "title": "Press Hotkey",
-        "description": "Send a key or hotkey combo (Enter, Ctrl+S, Win+D) to foreground.",
+        "description": "Send key or hotkey combo (Enter, Ctrl+S, Win+D).",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",
             "properties": _with_target_guard_and_shot_props({
                 "combo": {"type": "string", "minLength": 1, "description": "Key/hotkey."},
-                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait ms."},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "Wait."},
             }),
             "required": ["combo"],
         },
@@ -523,7 +527,7 @@ TOOLS = [
     {
         "name": "win_gui_clipboard",
         "title": "Read/Write Clipboard",
-        "description": "Read ('get', skips private) or write ('set', verified) clipboard.",
+        "description": "Read ('get', skips private) or write ('set') clipboard.",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",
@@ -538,7 +542,7 @@ TOOLS = [
     {
         "name": "win_gui_batch",
         "title": "Run Batched Steps",
-        "description": "Run 1..100 GUI steps fail-fast with guards & kill-switch (drag:{x1,y1,x2,y2}, scroll:{x,y,delta}, key:{combo}).",
+        "description": "Run 1..100 GUI steps (drag:{x1,y1,x2,y2}, scroll:{x,y,delta}, key:{combo}).",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",

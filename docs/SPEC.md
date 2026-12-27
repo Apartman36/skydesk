@@ -15,7 +15,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
                              │
                              ▼
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker)
-                (107.0 KB / 109,568 B C# .exe via csc.exe /warn:4 /warnaserror, 0 third-party pip deps, ~24 MB bridge RSS)
+                (109.5 KB / 112,128 B C# .exe via csc.exe /warn:4 /warnaserror, 0 third-party pip deps, ~24 MB bridge RSS)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Authenticated v2 connections use `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a **32 MB** response cap.
@@ -39,7 +39,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
 
 Global/shared connection flags (`--local`, `--gui-port`, `--local-dir`, `--token-file`, `--config`, `--allow-v1-fallback`) may be passed either before or after any subcommand.
 
-- `init [--local] [--no-task] [--source <path>]`: Compiles modular `windows/*.cs` via `csc.exe /warn:4 /optimize` (**107.0 KB / `109,568` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
+- `init [--local] [--no-task] [--source <path>]`: Compiles modular `windows/*.cs` via `csc.exe /warn:4 /optimize` (**109.5 KB / `112,128` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
 - `doctor [--local]`: Outputs JSON diagnostics (OS, Python, `csc.exe` or `ssh`/`scp`, `.exe` size, token symlink/junction check, `ping` latency, session & lock state).
 - `mcp-config [--local] [--client antigravity|claude|codex|cursor|json]`: Read-only generator emitting PyPI `uvx --from win-ssh-gui win-ssh-gui-mcp` configs (Antigravity CLI config lives at `~/.gemini/config/mcp_config.json` / `%USERPROFILE%\.gemini\config\mcp_config.json`).
 - `ping`, `status`, `shot`, `uia`, `wait-for`, `focus`, `click`, `click-uia`, `drag`, `scroll`, `type`, `key`, `clipboard`, `batch`, `shutdown`.

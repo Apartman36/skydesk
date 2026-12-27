@@ -195,11 +195,13 @@ namespace WinSshGui
             return hash.ToString("x16", CultureInfo.InvariantCulture);
         }
 
-        private static bool IsBlankFrame(DibSurface surf)
+        private static void CheckBlankOrUniformFrame(DibSurface surf, out bool isBlank, out bool isUniform)
         {
+            isBlank = false;
+            isUniform = false;
             int w = surf.Width, h = surf.Height;
             byte[] buf = surf.HashBuf;
-            if (w <= 0 || h <= 0 || buf == null || buf.Length < surf.Stride * h) return false;
+            if (w <= 0 || h <= 0 || buf == null || buf.Length < surf.Stride * h) return;
             int x0 = w / 20, x1 = Math.Max(x0 + 1, w - x0);
             int y0 = h / 20, y1 = Math.Max(y0 + 1, h - y0);
             int stepX = Math.Max(1, (x1 - x0) / 16);
@@ -217,10 +219,11 @@ namespace WinSshGui
                     byte b = buf[idx], g = buf[idx + 1], r = buf[idx + 2];
                     if (allBlack && (b > 4 || g > 4 || r > 4)) allBlack = false;
                     if (allUniform && (Math.Abs(b - b0) > 3 || Math.Abs(g - g0) > 3 || Math.Abs(r - r0) > 3)) allUniform = false;
-                    if (!allBlack && !allUniform) return false;
+                    if (!allBlack && !allUniform) return;
                 }
             }
-            return allBlack || allUniform;
+            isBlank = allBlack;
+            isUniform = !allBlack && allUniform;
         }
 
         private static int[] ComputeDiffBbox(DibSurface surf, Rectangle bounds, double sx, double sy, out double changedRatio)
@@ -480,27 +483,35 @@ namespace WinSshGui
 
             List<Dictionary<string, object>> uiaForAnnotate = null;
             List<int[]> pwdRects = null;
+            bool redactIncomplete = false;
             IntPtr targetHwndForAnnotate = (bgWin != null) ? bgWin.Hwnd : Win32.GetForegroundWindow();
             int annotMax = Math.Max(1, Math.Min(300, GetInt(req, "annotate_max", 60)));
             if (annotate)
             {
                 UiaExtras annotEx = redactPasswords ? new UiaExtras() : null;
                 bool tmpTrunc, tmpTimedOut;
-                uiaForAnnotate = GetUiaElements(targetHwndForAnnotate, Math.Min(300, annotMax + 40), GetInt(req, "annotate_depth", 8), GetInt(req, "annotate_timeout_ms", 2000), out tmpTrunc, out tmpTimedOut, annotEx);
+                uiaForAnnotate = GetUiaElements(targetHwndForAnnotate, Math.Min(300, annotMax + 40), GetInt(req, "annotate_depth", 14), GetInt(req, "annotate_timeout_ms", 2000), out tmpTrunc, out tmpTimedOut, annotEx);
                 if (annotEx != null)
                 {
                     pwdRects = annotEx.PwdRects;
                     CollectFastWin32PasswordRects(targetHwndForAnnotate, pwdRects);
+                    if (explicitRedact && (tmpTrunc || tmpTimedOut)) redactIncomplete = true;
                 }
             }
             else if (redactPasswords)
             {
-                UiaExtras pwdEx = new UiaExtras();
+                UiaExtras pwdEx = new UiaExtras { PwdOnly = true };
                 CollectFastWin32PasswordRects(targetHwndForAnnotate, pwdEx.PwdRects);
-                bool pTrunc, pTimed;
-                try { GetUiaElements(targetHwndForAnnotate, 80, 8, 600, out pTrunc, out pTimed, pwdEx); }
-                catch (Exception) { }
+                bool pTrunc = false, pTimed = false, pErr = false;
+                try { GetUiaElements(targetHwndForAnnotate, 300, 14, 1200, out pTrunc, out pTimed, pwdEx); }
+                catch (Exception) { pErr = true; }
+                if (pTrunc || pTimed || pErr) redactIncomplete = true;
                 pwdRects = pwdEx.PwdRects;
+            }
+            if (redactIncomplete)
+            {
+                resp["redact_incomplete"] = true;
+                resp["warning"] = "Password redaction UIA scan was incomplete";
             }
 
             lock (_captureLock)
@@ -551,7 +562,10 @@ namespace WinSshGui
 
                 string frameHash = ComputeFrameHash(targetSurf);
                 resp["frame_hash"] = frameHash;
-                if (IsBlankFrame(targetSurf)) resp["blank_frame"] = true;
+                bool isBlankFrame, isUniformFrame;
+                CheckBlankOrUniformFrame(targetSurf, out isBlankFrame, out isUniformFrame);
+                if (isBlankFrame) resp["blank_frame"] = true;
+                else if (isUniformFrame) resp["uniform_frame"] = true;
                 if (!string.IsNullOrEmpty(ifChangedFrom) && string.Equals(frameHash, ifChangedFrom, StringComparison.OrdinalIgnoreCase))
                 {
                     resp["unchanged"] = true;

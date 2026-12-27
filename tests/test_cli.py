@@ -1730,6 +1730,82 @@ class TestCliV20(unittest.TestCase):
         t_with_pace = self.cli.estimate_batch_timeout(many_steps, pace_ms=500)
         self.assertGreaterEqual(t_with_pace, t_no_pace + 10)
 
+    def test_v500_baseline_control_path_unix_limit_and_post_shot_forwarding(self):
+        # 1. Baseline-1: Long TMPDIR/XDG_RUNTIME_DIR (>88B expanded with 40-char %C) falls back to /tmp/wsg-<uid>/%C
+        if os.name != "nt":
+            long_tmp = "/home/anton/.hoh-gemini-openclaw-state/very-long-runtime-tmp-dir"
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": long_tmp, "TMPDIR": long_tmp}, clear=False):
+                with mock.patch.object(tempfile, "gettempdir", return_value=long_tmp):
+                    sock_path = self.cli.control_socket_path()
+            expanded = sock_path.replace("%C", "0" * 40)
+            self.assertLessEqual(len(expanded.encode("utf-8")), 88, f"ControlPath too long: {expanded}")
+            self.assertTrue(sock_path.startswith("/tmp/"), f"Expected /tmp fallback, got {sock_path}")
+
+        # 2. Baseline-2: CLI uia and click-uia default to depth=14 (and click-uia max=120)
+        rc_u, sent_u, _ = self._run_cli_with_mock(["uia"])
+        self.assertEqual(rc_u, 0)
+        self.assertEqual(sent_u[0]["depth"], 14)
+
+        rc_cu, sent_cu, _ = self._run_cli_with_mock(["click-uia", "submitBtn"])
+        self.assertEqual(rc_cu, 0)
+        self.assertEqual(sent_cu[0]["depth"], 14)
+        self.assertEqual(sent_cu[0]["max"], 120)
+
+        # 3. P2-9: add_post_shot_args supports --shot-region, --redact-passwords, --diff-bbox and legacy click_uia forwards all v5 fields
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_img = str(Path(tmpdir) / "post.jpg")
+            rc_c, sent_c, _ = self._run_cli_with_mock([
+                "click", "100", "200", "--shot", out_img,
+                "--shot-region", "10,20,300,200", "--redact-passwords", "--diff-bbox",
+            ])
+            self.assertEqual(rc_c, 0)
+            self.assertEqual(sent_c[0]["shot_region"], [10, 20, 300, 200])
+            self.assertIs(sent_c[0]["redact_passwords"], True)
+            self.assertIs(sent_c[0]["diff_bbox"], True)
+
+            # Invalid --shot-region fails cleanly with rc=2
+            rc_bad, sent_bad, out_bad = self._run_cli_with_mock([
+                "click", "100", "200", "--shot", out_img, "--shot-region", "10,20,0,200",
+            ])
+            self.assertEqual(rc_bad, 2)
+            self.assertEqual(sent_bad, [])
+            self.assertFalse(out_bad["ok"])
+
+        # Legacy click_uia fallback forwards strict_window_bounds, preserve_user_focus, shot_region, diff_bbox, redact_passwords, shot_active_window, shot_annotate
+        cfg = self.cli.load_default_config("/nonexistent/config.json", local=True)
+        calls = []
+
+        def fake_legacy(_cfg, payload, retry_autostart=True, timeout=20):
+            calls.append(dict(payload))
+            if payload["action"] == "click_uia":
+                return {"ok": False, "error": "Unknown action: click_uia"}
+            if payload["action"] == "uia":
+                return {"ok": True, "elements": [{"role": "Button", "name": "Go", "id": "btnGo", "center": [50, 60]}]}
+            return {"ok": True, "action": "click"}
+
+        with mock.patch.object(self.cli, "send_request", side_effect=fake_legacy):
+            r_leg = self.cli.execute_click_uia(
+                cfg, "Go",
+                strict_window_bounds=False,
+                preserve_user_focus=True,
+                want_shot=True,
+                shot_active_window=True,
+                shot_annotate=True,
+                shot_region=[10, 20, 400, 300],
+                diff_bbox=True,
+                redact_passwords=True,
+            )
+        self.assertTrue(r_leg["ok"])
+        click_p = calls[-1]
+        self.assertEqual(click_p["action"], "click")
+        self.assertIs(click_p["strict_window_bounds"], False)
+        self.assertIs(click_p["preserve_user_focus"], True)
+        self.assertIs(click_p["shot_active_window"], True)
+        self.assertIs(click_p["annotate"], True)
+        self.assertEqual(click_p["shot_region"], [10, 20, 400, 300])
+        self.assertIs(click_p["diff_bbox"], True)
+        self.assertIs(click_p["redact_passwords"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -768,8 +768,9 @@ class TestCSharpV20Audit(unittest.TestCase):
         uia_body = m_uia.group(0)
         for tok in (
             "for (int attempt = 0; attempt < 2; attempt++)",
-            "res.Count > 8",
-            'rl == "Document"',
+            "job.SawDocument",
+            "job.InsideDocCount",
+            "res.Count > 24",
             '"Chrome_WidgetWin_1"',
             '"|chrome|msedge|electron|code|"',
             "Thread.Sleep(150);",
@@ -966,39 +967,69 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("30", human_doc)
         self.assertNotIn("~35–42%", human_doc)
 
-        # 2. Gleb features: blank_frame, diff_bbox, redact_passwords, shot_region
-        for tok in ("IsBlankFrame(", '"blank_frame"', "ComputeDiffBbox(", '"diff_bbox"', '"diff_changed_ratio"',
-                    "CollectFastWin32PasswordRects(", "RedactPasswordRectsOnBitmap(", '"redacted_passwords"', '"shot_region"'):
+        # 2. Gleb features: blank_frame/uniform_frame, diff_bbox, redact_passwords + redact_incomplete, shot_region
+        for tok in ("CheckBlankOrUniformFrame(", '"blank_frame"', '"uniform_frame"', "ComputeDiffBbox(", '"diff_bbox"', '"diff_changed_ratio"',
+                    "CollectFastWin32PasswordRects(", "RedactPasswordRectsOnBitmap(", '"redacted_passwords"', '"redact_incomplete"',
+                    "PwdOnly = true", '"shot_region"', 'GetInt(req, "annotate_depth", 14)'):
             self.assertIn(tok, cap_src)
         self.assertIn("_prevFrameBuf = null;", prog_src)
 
-        # 3. ensure_en_layout + hardware kill-switch (Ctrl+Alt+Pause) + SleepInterruptible
+        # 3. ensure_en_layout (hwndFocus + 0x03FFL + WM_NULL flush) + hardware kill-switch + SleepInterruptible
         for tok in ("CheckHardwareKillSwitch()", "GetAsyncKeyState(0x13)", "SleepInterruptible(",
-                    "IsChordHotkey(", "PushEnLayout(", "PopEnLayout(", "GetKeyboardLayoutList", '"00000409"'):
+                    "IsChordHotkey(", "PushEnLayout(IntPtr hwnd, bool enable, out IntPtr layoutHwnd)",
+                    "gti.hwndFocus", "0x03FFL", "PopEnLayout(", "GetKeyboardLayoutList", '"00000409"'):
             self.assertIn(tok, input_src)
         self.assertIn("SendKeyWithLayout(", prog_src)
-        self.assertIn("finally { Win32.PopEnLayout(fg, origHkl); }", prog_src)
+        self.assertIn("Win32.SendMessageTimeout(layoutHwnd, 0u", prog_src)
+        self.assertIn("finally { Win32.PopEnLayout(layoutHwnd, origHkl); }", prog_src)
 
-        # 4. Native CUIAutomation8 control patterns + stable_frames + password rects
+        # 4. Native CUIAutomation8 control patterns (P0-1 safe no-fallback on attempt, lock, fg check) + stable_frames + PwdOnly + Chrome RootWebArea traversal
         for tok in (
             "GetCurrentPattern(int pid,",
             "IUIAutomationInvokePattern", "fb377fbe-8ea6-46d5-9c73-6499642d3059",
             "IUIAutomationTogglePattern", "94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70",
             "IUIAutomationExpandCollapsePattern", "619be086-1f4e-4ee4-bafa-210128738730",
             "IUIAutomationSelectionItemPattern", "a8efa66a-0fda-421a-9194-38021f3578ea",
-            "TryExecuteElementPattern(", '"stable_frames"', "PwdRects",
+            "TryExecuteElementPattern(IUIAutomationElement el, string patName, out bool attempted, out int hr)",
+            "PatAttempted", "PatHr", "PatAbortCode", "AcquireInputLock", "PwdOnly",
+            "Monitor.Enter(_inputLock, ref patLockTaken)",
+            "Win32.GetForegroundWindow() != job.Hwnd",
+            "ReleaseComSafe(raw);",
+            "RawDepth", "isThinWrapper", "visited < 1200", "SawDocument", "InsideDocCount",
+            '"stable_frames"', "PwdRects",
         ):
             self.assertIn(tok, uia_src)
 
-        # 5. strict_window_bounds + exclude_process + smart focus ranking
-        for tok in ("ExclProc", '"exclude_process"', "SelectBestWindowCandidate(", "CheckWindowBoundsForPoint(",
+        # 5. strict_window_bounds helper + exclude_process + web-domain TLD check + DPI-aware TryGetWindowRect
+        for tok in ("ExclProc", '"exclude_process"', "SelectBestWindowCandidate(", "IsLikelyWebDomainQuery(",
+                    "CheckWindowBoundsForPoint(", "IsStrictBoundsEnabled(",
                     '"strict_window_bounds"', '"out_of_bounds"', '"window_rect"'):
             self.assertIn(tok, win_src)
+        m_twr = re.search(r"public static bool TryGetWindowRect\(.*?\n        \}", win_src, re.DOTALL)
+        self.assertIsNotNone(m_twr)
+        self.assertIn("EnsureThreadDpiAware();", m_twr.group(0))
 
-        # 6. Program.cs: pace_ms, preserve_user_focus, pattern_used/fallback, kill-switch on step 0
+        # 6. Program.cs: P0-1 pattern_failed, P1-3 global kill-switch & SleepInterruptible, P1-5 locked preserveFocus, P1-6 drag strict bounds, Baseline-2 depth=14
         for tok in ('"pace_ms"', '"preserve_user_focus"', '"focus_restored"', '"pattern_used"', '"pattern_fallback"',
-                    "Win32.CheckHardwareKillSwitch();", "Win32.SleepInterruptible(paceMs);"):
+                    '"pattern_failed"', '"pattern_hr"', '"uniform_frame"', '"redact_incomplete"',
+                    "AcquireInputLock = (batchDepth == 0)",
+                    "if (isMutating) Win32.CheckHardwareKillSwitch();",
+                    "Win32.SleepInterruptible(paceMs);",
+                    "Win32.SleepInterruptible(ClampWait(",
+                    "if (IsStrictBoundsEnabled(req))",
+                    "if (batchDepth == 0) Win32.HasExpCur = false;",
+                    'GetInt(req, "depth", 14)'):
             self.assertIn(tok, prog_src)
+        m_fin = re.search(r"if \(preserveFocus && savedUserFg != IntPtr\.Zero.*?\n            \}", prog_src, re.DOTALL)
+        self.assertIsNotNone(m_fin)
+        self.assertIn("lock (_inputLock)", m_fin.group(0))
+
+        # 7. P1-3 & P2-6 in HumanInput.cs + InputSend.cs
+        self.assertIn("moveDist >= 1200.0", human_src)
+        self.assertIn("else Win32.CheckHardwareKillSwitch();", human_src)
+        m_uni = re.search(r"public static void SendUnicodeText\(.*?\n        \}", input_src, re.DOTALL)
+        self.assertIsNotNone(m_uni)
+        self.assertIn("CheckHardwareKillSwitch();", m_uni.group(0))
 
         # 7. CI binary cap updated to 125000 with /warn:4 /warnaserror /optimize preserved
         ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

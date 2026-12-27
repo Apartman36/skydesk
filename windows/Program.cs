@@ -29,7 +29,7 @@ namespace WinSshGui
         private static int _actCli = 0;
         private static readonly SemaphoreSlim _cSlots = new SemaphoreSlim(MAX_CONCURRENT_CLIENTS, MAX_CONCURRENT_CLIENTS);
         private static readonly object _inputLock = new object();
-        private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "blank_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "pattern_used", "pattern_fallback", "annotation_id", "timed_out", "match", "warning" };
+        private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "blank_frame", "uniform_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "redact_incomplete", "pattern_used", "pattern_fallback", "annotation_id", "timed_out", "match", "warning" };
         private static readonly int CurPid;
         private static readonly int CurSid;
 
@@ -357,9 +357,19 @@ namespace WinSshGui
 
         private static void SendKeyWithLayout(IntPtr fg, ushort[] vks, bool ensureEn, HumanProfile hp, ref SplitMix64 rng)
         {
-            IntPtr origHkl = Win32.PushEnLayout(fg, ensureEn);
-            try { SendKeyOrHuman(vks, hp, ref rng); }
-            finally { Win32.PopEnLayout(fg, origHkl); }
+            IntPtr layoutHwnd;
+            IntPtr origHkl = Win32.PushEnLayout(fg, ensureEn, out layoutHwnd);
+            try
+            {
+                SendKeyOrHuman(vks, hp, ref rng);
+                if (origHkl != IntPtr.Zero)
+                {
+                    Thread.Sleep(25);
+                    IntPtr r;
+                    Win32.SendMessageTimeout(layoutHwnd, 0u /* WM_NULL */, IntPtr.Zero, IntPtr.Zero, 0x0002u, 100u, out r);
+                }
+            }
+            finally { Win32.PopEnLayout(layoutHwnd, origHkl); }
         }
 
         private static void PauseOrSleep(HumanProfile hp, ref SplitMix64 rng, int ms)
@@ -445,9 +455,11 @@ namespace WinSshGui
             bool requireActiveConsole = GetBool(req, "require_active_console");
             bool preserveFocus = (batchDepth == 0 && isMutating && action != "focus" && GetBool(req, "preserve_user_focus"));
             IntPtr savedUserFg = preserveFocus ? Win32.GetForegroundWindow() : IntPtr.Zero;
+            if (batchDepth == 0) Win32.HasExpCur = false;
 
             try
             {
+                if (isMutating) Win32.CheckHardwareKillSwitch();
                 switch (action)
                 {
                     case "status":
@@ -480,7 +492,7 @@ namespace WinSshGui
 
                     case "uia":
                         bool uiaTruncated, uiaTimedOut;
-                        resp["elements"] = GetUiaElements(IntPtr.Zero, GetInt(req, "max", 60), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out uiaTruncated, out uiaTimedOut);
+                        resp["elements"] = GetUiaElements(IntPtr.Zero, GetInt(req, "max", 60), GetInt(req, "depth", 14), GetInt(req, "timeout_ms", 2500), out uiaTruncated, out uiaTimedOut);
                         resp["truncated"] = uiaTruncated; resp["timed_out"] = uiaTimedOut; resp["uia_backend"] = "com_uia8"; resp["screen"] = GetScreenInfo(); resp["layout_hash"] = ComputeLayoutHash();
                         break;
 
@@ -579,7 +591,7 @@ namespace WinSshGui
                         {
                             Win32.MouseClick(clickX, clickY, cRb, cDbl, cMb);
                         }
-                        Thread.Sleep(ClampWait(req, "wait_ms", 350));
+                        Win32.SleepInterruptible(ClampWait(req, "wait_ms", 350));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
@@ -599,17 +611,31 @@ namespace WinSshGui
                             if (batchDepth == 0 && !CheckMutatingGuardrails(req, resp, sessionId, isActiveConsole, sw)) return resp;
                             if (!CheckExpectProcessOnHwnd(fgBeforeWalk, req, resp)) break;
                             Win32.CheckTargetWindowAccess(fgBeforeWalk, true);
-                            patEx = new UiaExtras { PatQuery = uq, PatRole = uRole, PatName = patName };
+                            patEx = new UiaExtras { PatQuery = uq, PatRole = uRole, PatName = patName, AcquireInputLock = (batchDepth == 0) };
                         }
                         bool cTrunc, cTimed;
-                        List<Dictionary<string, object>> uiaElems = GetUiaElements(fgBeforeWalk, GetInt(req, "max", 80), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out cTrunc, out cTimed, patEx);
+                        List<Dictionary<string, object>> uiaElems = GetUiaElements(fgBeforeWalk, GetInt(req, "max", 120), GetInt(req, "depth", 14), GetInt(req, "timeout_ms", 2500), out cTrunc, out cTimed, patEx);
+                        if (patEx != null && !string.IsNullOrEmpty(patEx.PatAbortCode))
+                        {
+                            if (patEx.PatAbortCode == "locked") resp["locked"] = true;
+                            Fail(resp, patEx.PatAbortCode, patEx.PatAbortMsg ?? patEx.PatAbortCode);
+                            break;
+                        }
                         if (patEx != null && patEx.PatInvoked)
                         {
                             resp["pattern_used"] = patName;
                             resp["matched"] = patEx.PatMatched;
                             if (cTimed) resp["timed_out"] = true;
-                            Thread.Sleep(ClampWait(req, "wait_ms", 350));
+                            Win32.SleepInterruptible(ClampWait(req, "wait_ms", 350));
                             AttachPostAction(req, resp, batchDepth);
+                            break;
+                        }
+                        if (patEx != null && patEx.PatAttempted)
+                        {
+                            Fail(resp, "pattern_failed", "UIA pattern invoked but failed/timed out (fallback skipped)");
+                            resp["pattern_hr"] = patEx.PatHr;
+                            if (patEx.PatMatched != null) resp["matched"] = patEx.PatMatched;
+                            if (cTimed) resp["timed_out"] = true;
                             break;
                         }
                         if (patEx != null) resp["pattern_fallback"] = true;
@@ -650,7 +676,7 @@ namespace WinSshGui
                             {
                                 Win32.MouseClick(uiaCx, uiaCy, uRb, uDbl, uMb);
                             }
-                            Thread.Sleep(ClampWait(req, "wait_ms", 350));
+                            Win32.SleepInterruptible(ClampWait(req, "wait_ms", 350));
                             resp["matched"] = matchedEl; if (cTimed) resp["timed_out"] = true;
                             AttachPostAction(req, resp, batchDepth);
                         }
@@ -664,7 +690,7 @@ namespace WinSshGui
                             !ReqInt(req, "x2", out dragX2) || !ReqInt(req, "y2", out dragY2))
                         { Fail(resp, "invalid_argument", "drag needs x1,y1,x2,y2"); break; }
                         if (!PerformPointHitCheck(dragX1, dragY1, req, resp)) break;
-                        if (GetBool(req, "strict_window_bounds"))
+                        if (IsStrictBoundsEnabled(req))
                         {
                             Win32.POINT dp1; dp1.X = dragX1; dp1.Y = dragY1;
                             IntPtr dragRoot = Win32.GetRootHwnd(Win32.WindowFromPoint(dp1));
@@ -684,7 +710,7 @@ namespace WinSshGui
                         {
                             Win32.MouseDrag(dragX1, dragY1, dragX2, dragY2, GetInt(req, "steps", 12), GetInt(req, "step_ms", 15), dragRb);
                         }
-                        Thread.Sleep(ClampWait(req, "wait_ms", 250));
+                        Win32.SleepInterruptible(ClampWait(req, "wait_ms", 250));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
@@ -707,7 +733,7 @@ namespace WinSshGui
                         {
                             Win32.MouseScroll(scrollX, scrollY, scrollDy, scrollDx);
                         }
-                        Thread.Sleep(ClampWait(req, "wait_ms", 300));
+                        Win32.SleepInterruptible(ClampWait(req, "wait_ms", 300));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
@@ -767,7 +793,7 @@ namespace WinSshGui
                             try
                             {
                                 SendKeyWithLayout(Win32.GetForegroundWindow(), new ushort[] { 0x11, 0x56 }, typeEnsureEn, typeHp, ref typeRng);
-                                Thread.Sleep(pasteDelayMs);
+                                Win32.SleepInterruptible(pasteDelayMs);
                             }
                             finally
                             {
@@ -785,7 +811,7 @@ namespace WinSshGui
                             PauseOrSleep(typeHp, ref typeRng, 40);
                             SendKeyOrHuman(new ushort[] { 0x0D }, typeHp, ref typeRng);
                         }
-                        Thread.Sleep(ClampWait(req, "wait_ms", 150));
+                        Win32.SleepInterruptible(ClampWait(req, "wait_ms", 150));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
@@ -817,7 +843,7 @@ namespace WinSshGui
                         bool keyEnsureEn = req.ContainsKey("ensure_en_layout") ? GetBool(req, "ensure_en_layout") : Win32.IsChordHotkey(vkArr);
                         SplitMix64 keyRng = (keyHp != null) ? HumanInput.CreateRng(req) : default(SplitMix64);
                         SendKeyWithLayout(fgKey, vkArr, keyEnsureEn, keyHp, ref keyRng);
-                        Thread.Sleep(ClampWait(req, "wait_ms", 200));
+                        Win32.SleepInterruptible(ClampWait(req, "wait_ms", 200));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
@@ -842,7 +868,7 @@ namespace WinSshGui
                         break;
 
                     case "sleep":
-                        Thread.Sleep(ClampWait(req, "ms", 300));
+                        Win32.SleepInterruptible(ClampWait(req, "ms", 300));
                         break;
 
                     case "batch":
@@ -1057,18 +1083,22 @@ namespace WinSshGui
                 {
                     try
                     {
-                        if (Win32.GetForegroundWindow() != savedUserFg)
+                        lock (_inputLock)
                         {
-                            Win32.FocusWindowPreserveState(savedUserFg);
-                            resp["focus_restored"] = (Win32.GetForegroundWindow() == savedUserFg);
-                        }
-                        else if ((bool)resp["ok"])
-                        {
-                            resp["focus_restored"] = true;
+                            if (Win32.GetForegroundWindow() != savedUserFg)
+                            {
+                                Win32.FocusWindowPreserveState(savedUserFg);
+                                resp["focus_restored"] = (Win32.GetForegroundWindow() == savedUserFg);
+                            }
+                            else if ((bool)resp["ok"])
+                            {
+                                resp["focus_restored"] = true;
+                            }
                         }
                     }
                     catch (Exception) { resp["focus_restored"] = false; }
                 }
+                if (batchDepth == 0) Win32.HasExpCur = false;
             }
 
             resp["exec_ms"] = sw.ElapsedMilliseconds;

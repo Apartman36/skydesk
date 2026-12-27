@@ -592,6 +592,7 @@ namespace WinSshGui
 
         public static bool TryGetWindowRect(IntPtr hwnd, out Rectangle rect)
         {
+            EnsureThreadDpiAware();
             rect = Rectangle.Empty;
             if (hwnd == IntPtr.Zero) return false;
             RECT r = new RECT();
@@ -861,6 +862,19 @@ namespace WinSshGui
             return true;
         }
 
+        private static bool IsLikelyWebDomainQuery(string q)
+        {
+            if (string.IsNullOrEmpty(q)) return false;
+            if (q.IndexOf("://", StringComparison.Ordinal) > 0) return true;
+            if (q.IndexOf(' ') >= 0) return false;
+            int dot = q.LastIndexOf('.');
+            if (dot <= 0 || dot >= q.Length - 2) return false;
+            int end = q.IndexOf('/', dot + 1);
+            string tld = (end > dot ? q.Substring(dot + 1, end - dot - 1) : q.Substring(dot + 1)).ToLowerInvariant();
+            if (tld.Length < 2 || tld.Length > 6) return false;
+            return "|com|io|org|net|gg|ai|dev|app|ru|co|me|tv|uk|de|fr|jp|edu|gov|xyz|site|online|info|pro|cloud|shop|live|game|games|".IndexOf("|" + tld + "|", StringComparison.Ordinal) >= 0;
+        }
+
         private static WindowInfo SelectBestWindowCandidate(List<WindowInfo> wins, WindowSelector sel)
         {
             WindowInfo best = wins[0];
@@ -868,7 +882,7 @@ namespace WinSshGui
             string q = (sel != null && !string.IsNullOrEmpty(sel.Query)) ? sel.Query : "";
             string qNorm = NormalizeProcessName(q);
             bool hasProc = (sel != null && !string.IsNullOrEmpty(sel.Process));
-            bool domainLike = (!hasProc && q.IndexOf('.') > 0);
+            bool domainLike = (!hasProc && IsLikelyWebDomainQuery(q));
             for (int i = 0; i < wins.Count; i++)
             {
                 WindowInfo c = wins[i];
@@ -907,6 +921,15 @@ namespace WinSshGui
             return true;
         }
 
+        private static bool IsStrictBoundsEnabled(Dictionary<string, object> req)
+        {
+            if (req != null && req.ContainsKey("strict_window_bounds"))
+                return GetBool(req, "strict_window_bounds");
+            return !string.IsNullOrEmpty(GetStr(req, "expect_process", "").Trim()) ||
+                   GetInt(req, "expect_pid", 0) > 0 ||
+                   GetLong(req, "expect_hwnd", 0L) > 0L;
+        }
+
         private static bool PerformPointHitCheck(int x, int y, Dictionary<string, object> req, Dictionary<string, object> resp)
         {
             Win32.ValidatePointOnMonitor(x, y);
@@ -915,9 +938,7 @@ namespace WinSshGui
             string hitProc;
             resp["hit"] = Win32.GetHitInfoAtPoint(x, y, out rootHwnd, out rawHwnd, out hitPid, out hitProc);
             if (!VerifyTargetExpectations(rootHwnd, rawHwnd, hitPid, hitProc, req, resp)) return false;
-            bool hasExp = !string.IsNullOrEmpty(GetStr(req, "expect_process", "").Trim()) || GetInt(req, "expect_pid", 0) > 0 || GetLong(req, "expect_hwnd", 0L) > 0L;
-            bool strictBounds = hasExp && (!req.ContainsKey("strict_window_bounds") || GetBool(req, "strict_window_bounds"));
-            if (strictBounds && !CheckWindowBoundsForPoint(x, y, rootHwnd, req, resp)) return false;
+            if (IsStrictBoundsEnabled(req) && !CheckWindowBoundsForPoint(x, y, rootHwnd, req, resp)) return false;
             return true;
         }
 

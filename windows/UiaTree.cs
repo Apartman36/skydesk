@@ -104,6 +104,8 @@ namespace WinSshGui
         {
             public IUIAutomationElement El;
             public int Depth;
+            public int RawDepth;
+            public bool InDoc;
             public bool Cached;
         }
 
@@ -112,8 +114,14 @@ namespace WinSshGui
             public string PatQuery;
             public string PatRole;
             public string PatName;
+            public bool AcquireInputLock;
+            public bool PwdOnly;
             public Dictionary<string, object> PatMatched;
+            public bool PatAttempted;
             public bool PatInvoked;
+            public int PatHr;
+            public string PatAbortCode;
+            public string PatAbortMsg;
             public readonly List<int[]> PwdRects = new List<int[]>();
         }
 
@@ -125,7 +133,8 @@ namespace WinSshGui
             public UiaExtras Ex;
             public readonly object Lk = new object();
             public readonly List<Dictionary<string, object>> Res = new List<Dictionary<string, object>>();
-            public bool Tr, To;
+            public bool Tr, To, SawDocument;
+            public int InsideDocCount;
             public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
         }
 
@@ -146,7 +155,11 @@ namespace WinSshGui
                 object raw;
                 if (el.GetCachedPropertyValueEx(propId, 1, out raw) != 0 || raw == null) return false;
                 int isNs;
-                if (uia.CheckNotSupported(raw, out isNs) == 0 && isNs != 0) return false;
+                if (uia.CheckNotSupported(raw, out isNs) == 0 && isNs != 0)
+                {
+                    ReleaseComSafe(raw);
+                    return false;
+                }
                 val = raw;
                 return true;
             }
@@ -186,8 +199,10 @@ namespace WinSshGui
             return exact ? (isText ? 2 : 1) : (isText ? 4 : 3);
         }
 
-        private static bool TryExecuteElementPattern(IUIAutomationElement el, string patName)
+        private static bool TryExecuteElementPattern(IUIAutomationElement el, string patName, out bool attempted, out int hr)
         {
+            attempted = false;
+            hr = 0;
             int pid;
             if (patName == "invoke") pid = 10000;
             else if (patName == "toggle") pid = 10015;
@@ -198,30 +213,52 @@ namespace WinSshGui
             object rawPat = null;
             try
             {
-                if (el.GetCurrentPattern(pid, out rawPat) != 0 || rawPat == null) return false;
+                hr = el.GetCurrentPattern(pid, out rawPat);
+                if (hr != 0 || rawPat == null) return false;
                 if (patName == "invoke")
                 {
                     IUIAutomationInvokePattern p = rawPat as IUIAutomationInvokePattern;
-                    return p != null && p.Invoke() == 0;
+                    if (p == null) return false;
+                    attempted = true;
+                    hr = p.Invoke();
+                    return hr == 0;
                 }
                 if (patName == "toggle")
                 {
                     IUIAutomationTogglePattern p = rawPat as IUIAutomationTogglePattern;
-                    return p != null && p.Toggle() == 0;
+                    if (p == null) return false;
+                    attempted = true;
+                    hr = p.Toggle();
+                    return hr == 0;
                 }
                 if (patName == "expand")
                 {
                     IUIAutomationExpandCollapsePattern p = rawPat as IUIAutomationExpandCollapsePattern;
-                    return p != null && p.Expand() == 0;
+                    if (p == null) return false;
+                    attempted = true;
+                    hr = p.Expand();
+                    return hr == 0;
                 }
                 if (patName == "select")
                 {
                     IUIAutomationSelectionItemPattern p = rawPat as IUIAutomationSelectionItemPattern;
-                    return p != null && p.Select() == 0;
+                    if (p == null) return false;
+                    attempted = true;
+                    hr = p.Select();
+                    return hr == 0;
                 }
                 return false;
             }
-            catch (Exception) { return false; }
+            catch (COMException cex)
+            {
+                hr = cex.ErrorCode;
+                return false;
+            }
+            catch (Exception)
+            {
+                hr = unchecked((int)0x80004005);
+                return false;
+            }
             finally { ReleaseComSafe(rawPat); }
         }
 
@@ -235,6 +272,7 @@ namespace WinSshGui
             Dictionary<string, object> bestPatEntry = null;
             int bestPatScore = int.MaxValue;
             bool wantPat = (job.Ex != null && !string.IsNullOrEmpty(job.Ex.PatName) && !string.IsNullOrEmpty(job.Ex.PatQuery));
+            bool pwdOnly = (job.Ex != null && job.Ex.PwdOnly);
             var queue = new Queue<UiaComNode>();
 
             try
@@ -285,16 +323,21 @@ namespace WinSshGui
                 }
                 int visited = 0;
 
-                while (queue.Count > 0 && visited < 800)
+                while (queue.Count > 0 && visited < 1200)
                 {
-                    int curCount;
-                    lock (job.Lk) { curCount = job.Res.Count; }
-                    if (curCount >= job.MaxN) { job.Tr = true; break; }
+                    if (!pwdOnly)
+                    {
+                        int curCount;
+                        lock (job.Lk) { curCount = job.Res.Count; }
+                        if (curCount >= job.MaxN) { job.Tr = true; break; }
+                    }
                     if (IsUiaExpired(job, uiaSw)) break;
 
                     UiaComNode item = queue.Dequeue();
                     IUIAutomationElement el = item.El;
                     int depth = item.Depth;
+                    int rawDepth = item.RawDepth;
+                    bool inDoc = item.InDoc;
                     bool childrenCached = item.Cached;
                     visited++;
                     int ctId = 0;
@@ -320,10 +363,11 @@ namespace WinSshGui
                             if (TryGetComCachedProp(uia, el, 30003, out ctObj))
                                 ctId = Convert.ToInt32(ctObj, CultureInfo.InvariantCulture);
 
+                            if (ctId == 50030) job.SawDocument = true;
                             bool isPassword = GetComBool(uia, el, 30019, false);
                             string roleName;
                             bool isInteractive = InteractiveControlTypeIds.TryGetValue(ctId, out roleName);
-                            if (isInteractive || (isPassword && job.Ex != null))
+                            if ((isInteractive && !pwdOnly) || (isPassword && job.Ex != null))
                             {
                                 bool isOffscreen = GetComBool(uia, el, 30022, false);
                                 object rectObj;
@@ -336,7 +380,7 @@ namespace WinSshGui
                                     {
                                         lock (job.Lk) { job.Ex.PwdRects.Add(rectInt); }
                                     }
-                                    if (isInteractive)
+                                    if (isInteractive && !pwdOnly)
                                     {
                                         string name = GetComStr(uia, el, 30005, "");
                                         string aid = GetComStr(uia, el, 30011, "");
@@ -363,6 +407,7 @@ namespace WinSshGui
                                             {
                                                 if (job.Res.Count < job.MaxN) { entry["index"] = job.Res.Count + 1; job.Res.Add(entry); }
                                             }
+                                            if (inDoc && ctId != 50030) job.InsideDocCount++;
                                             if (wantPat)
                                             {
                                                 int pScore = ScoreUiaMatch(roleName, sName, aid, job.Ex.PatQuery, job.Ex.PatRole);
@@ -383,7 +428,7 @@ namespace WinSshGui
 
                         if (wantPat && bestPatScore == 1) break;
 
-                        if (!skipNode && depth < job.MaxD && !LeafControlTypeIds.Contains(ctId) && !IsUiaExpired(job, uiaSw))
+                        if (!skipNode && depth < job.MaxD && rawDepth < 32 && !LeafControlTypeIds.Contains(ctId) && !IsUiaExpired(job, uiaSw))
                         {
                             IUIAutomationElement srcEl = el;
                             IUIAutomationElement updatedEl = null;
@@ -403,12 +448,15 @@ namespace WinSshGui
                                     {
                                         int lim = Math.Min(kLen, 80);
                                         if (kLen > 80) job.Tr = true;
+                                        bool isThinWrapper = (ctId == 50025 || ctId == 50026 || ctId == 50030 || ctId == 50032 || ctId == 50033) && kLen <= 6;
+                                        int childDepth = isThinWrapper ? depth : (depth + 1);
+                                        bool childInDoc = inDoc || (ctId == 50030);
                                         for (int k = 0; k < lim; k++)
                                         {
                                             if (IsUiaExpired(job, uiaSw)) break;
                                             IUIAutomationElement child;
                                             if (kids.GetElement(k, out child) == 0 && child != null)
-                                                queue.Enqueue(new UiaComNode { El = child, Depth = depth + 1, Cached = false });
+                                                queue.Enqueue(new UiaComNode { El = child, Depth = childDepth, RawDepth = rawDepth + 1, InDoc = childInDoc, Cached = false });
                                         }
                                     }
                                 }
@@ -430,11 +478,48 @@ namespace WinSshGui
                 if (queue.Count > 0 && !(wantPat && bestPatScore == 1)) job.Tr = true;
                 if (wantPat && bestPatEl != null && !IsUiaExpired(job, uiaSw))
                 {
-                    bool invoked = TryExecuteElementPattern(bestPatEl, job.Ex.PatName);
-                    lock (job.Lk)
+                    bool patLockTaken = false;
+                    try
                     {
-                        job.Ex.PatMatched = bestPatEntry;
-                        job.Ex.PatInvoked = invoked;
+                        if (job.Ex.AcquireInputLock) Monitor.Enter(_inputLock, ref patLockTaken);
+                        string abortCode = null, abortMsg = null;
+                        if (IsLocked()) { abortCode = "locked"; abortMsg = "Locked"; }
+                        else
+                        {
+                            try { Win32.CheckHardwareKillSwitch(); }
+                            catch (AgentException aex) { abortCode = aex.ErrorCode; abortMsg = aex.Message; }
+                        }
+                        if (abortCode == null && job.Hwnd != IntPtr.Zero && Win32.GetForegroundWindow() != job.Hwnd)
+                        {
+                            abortCode = "stale_element";
+                            abortMsg = "Window changed";
+                        }
+                        if (abortCode != null)
+                        {
+                            lock (job.Lk)
+                            {
+                                job.Ex.PatMatched = bestPatEntry;
+                                job.Ex.PatAbortCode = abortCode;
+                                job.Ex.PatAbortMsg = abortMsg;
+                            }
+                        }
+                        else
+                        {
+                            bool attempted;
+                            int patHr;
+                            bool invoked = TryExecuteElementPattern(bestPatEl, job.Ex.PatName, out attempted, out patHr);
+                            lock (job.Lk)
+                            {
+                                job.Ex.PatMatched = bestPatEntry;
+                                job.Ex.PatAttempted = attempted;
+                                job.Ex.PatInvoked = invoked;
+                                job.Ex.PatHr = patHr;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (patLockTaken) Monitor.Exit(_inputLock);
                     }
                 }
                 return true;
@@ -472,7 +557,7 @@ namespace WinSshGui
             tr = false;
             to = false;
             maxN = Math.Max(1, Math.Min(300, maxN));
-            maxD = Math.Max(1, Math.Min(16, maxD));
+            maxD = Math.Max(1, Math.Min(24, maxD));
             toMs = Math.Max(200, Math.Min(10000, toMs));
 
             IntPtr fgNow = Win32.GetForegroundWindow();
@@ -496,7 +581,7 @@ namespace WinSshGui
                     if (attempt == 0) { to = true; tr = true; return new List<Dictionary<string, object>>(); }
                     break;
                 }
-                UiaExtras jobEx = (ex != null) ? new UiaExtras { PatQuery = ex.PatQuery, PatRole = ex.PatRole, PatName = ex.PatName } : null;
+                UiaExtras jobEx = (ex != null) ? new UiaExtras { PatQuery = ex.PatQuery, PatRole = ex.PatRole, PatName = ex.PatName, AcquireInputLock = ex.AcquireInputLock, PwdOnly = ex.PwdOnly } : null;
                 UiaWalkJob job = new UiaWalkJob { Hwnd = hwnd, Pops = popupHwnds, MaxN = maxN, MaxD = maxD, ToMs = bud, Ex = jobEx };
                 ThreadPool.QueueUserWorkItem(RunUiaWalkWorker, job);
                 bool aTimed, aTrunc;
@@ -505,7 +590,9 @@ namespace WinSshGui
                 List<Dictionary<string, object>> cur;
                 List<int[]> curPwds = null;
                 Dictionary<string, object> curPatMatched = null;
-                bool curPatInvoked = false;
+                bool curPatAttempted = false, curPatInvoked = false;
+                int curPatHr = 0;
+                string curPatAbortCode = null, curPatAbortMsg = null;
                 lock (job.Lk)
                 {
                     cur = new List<Dictionary<string, object>>(job.Res);
@@ -513,10 +600,14 @@ namespace WinSshGui
                     {
                         if (jobEx.PwdRects.Count > 0) curPwds = new List<int[]>(jobEx.PwdRects);
                         curPatMatched = jobEx.PatMatched;
+                        curPatAttempted = jobEx.PatAttempted;
                         curPatInvoked = jobEx.PatInvoked;
+                        curPatHr = jobEx.PatHr;
+                        curPatAbortCode = jobEx.PatAbortCode;
+                        curPatAbortMsg = jobEx.PatAbortMsg;
                     }
                 }
-                bool takeCur = (attempt == 0) || (cur.Count > res.Count) || curPatInvoked || (curPwds != null && ex != null && ex.PwdRects.Count == 0);
+                bool takeCur = (attempt == 0) || (cur.Count > res.Count) || curPatInvoked || curPatAttempted || !string.IsNullOrEmpty(curPatAbortCode) || (curPwds != null && ex != null && ex.PwdRects.Count == 0);
                 if (takeCur)
                 {
                     res = cur; tr = aTrunc; to = aTimed;
@@ -525,19 +616,21 @@ namespace WinSshGui
                         ex.PwdRects.Clear();
                         if (curPwds != null) ex.PwdRects.AddRange(curPwds);
                         ex.PatMatched = curPatMatched;
+                        ex.PatAttempted = curPatAttempted;
                         ex.PatInvoked = curPatInvoked;
+                        ex.PatHr = curPatHr;
+                        ex.PatAbortCode = curPatAbortCode;
+                        ex.PatAbortMsg = curPatAbortMsg;
                     }
                 }
                 if (attempt == 1) break;
-                if (curPatInvoked) break;
-                if (to || res.Count > 8) break;
-                bool hasDom = false;
-                for (int i = 0; i < res.Count; i++)
-                {
-                    string rl = GetStr(res[i], "role", "");
-                    if (rl == "Document" || rl == "Hyperlink") { hasDom = true; break; }
-                }
-                if (hasDom) break;
+                if (curPatInvoked || curPatAttempted || !string.IsNullOrEmpty(curPatAbortCode)) break;
+                if (to) break;
+                bool wantPatRetry = (ex != null && !string.IsNullOrEmpty(ex.PatQuery) && curPatMatched == null);
+                bool domHydrated = (job.SawDocument && job.InsideDocCount > 0);
+                if (ex != null && ex.PwdOnly && curPwds != null && curPwds.Count > 0) break;
+                if (domHydrated && !wantPatRetry) break;
+                if (!job.SawDocument && res.Count > 24 && !wantPatRetry) break;
                 string cls = Win32.GetWindowClassName(rootHwnd);
                 string proc = NormalizeProcessName(Win32.GetProcessNameFast(Win32.GetWindowPid(rootHwnd), null)).ToLowerInvariant();
                 if (!string.Equals(cls, "Chrome_WidgetWin_1", StringComparison.OrdinalIgnoreCase) &&
@@ -613,7 +706,7 @@ namespace WinSshGui
             bool capActive = GetBool(req, "capture_active_window");
             int waitMaxW = GetInt(req, "max_width", 0);
             int uiaMax = GetInt(req, "max", 60);
-            int uiaDepth = GetInt(req, "depth", 8);
+            int uiaDepth = GetInt(req, "depth", 14);
 
             if (frameChange && string.IsNullOrEmpty(fromHash))
                 fromHash = CaptureQuickFrameHash(monIdx, virtScreen, capActive, waitRegion, waitMaxW);

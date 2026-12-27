@@ -416,20 +416,37 @@ def _ensure_secure_socket_dir(base: Path) -> bool:
         return False
 
 
+_CONTROL_PATH_MAX_EXPANDED_BYTES = 88
+
+
+def _control_dir_fits_unix_path(base: Path) -> bool:
+    """Ensure base + '/%C' (40-char hash) leaves headroom for OpenSSH atomic bind suffix under 104B/108B sun_path."""
+    expanded = f"{base}/{'0' * 40}"
+    return len(expanded.encode("utf-8")) <= _CONTROL_PATH_MAX_EXPANDED_BYTES
+
+
 def control_socket_path() -> str:
     global _FALLBACK_SOCK_DIR
     xdg = os.environ.get("XDG_RUNTIME_DIR", "")
     if xdg:
         base = Path(xdg) / "wsg"
-        if _ensure_secure_socket_dir(base):
+        if _control_dir_fits_unix_path(base) and _ensure_secure_socket_dir(base):
             return str(base / "%C")
     uid = os.getuid() if hasattr(os, "getuid") else 0
     base = Path(tempfile.gettempdir()) / f"wsg-{uid}"
-    if _ensure_secure_socket_dir(base):
+    if _control_dir_fits_unix_path(base) and _ensure_secure_socket_dir(base):
         return str(base / "%C")
-    if _FALLBACK_SOCK_DIR is not None and _ensure_secure_socket_dir(_FALLBACK_SOCK_DIR):
+    tmp_root = Path("/tmp")
+    if os.name != "nt" and tmp_root.is_dir():
+        base_tmp = tmp_root / f"wsg-{uid}"
+        if _control_dir_fits_unix_path(base_tmp) and _ensure_secure_socket_dir(base_tmp):
+            return str(base_tmp / "%C")
+    if _FALLBACK_SOCK_DIR is not None and _control_dir_fits_unix_path(_FALLBACK_SOCK_DIR) and _ensure_secure_socket_dir(_FALLBACK_SOCK_DIR):
         return str(_FALLBACK_SOCK_DIR / "%C")
-    secure_dir = Path(tempfile.mkdtemp(prefix=f"wsg-{uid}-"))
+    mkdtemp_kw = {"prefix": f"wsg-{uid}-"}
+    if os.name != "nt" and tmp_root.is_dir() and not _control_dir_fits_unix_path(Path(tempfile.gettempdir()) / f"wsg-{uid}-xxxxxxxx"):
+        mkdtemp_kw["dir"] = str(tmp_root)
+    secure_dir = Path(tempfile.mkdtemp(**mkdtemp_kw))
     os.chmod(secure_dir, 0o700)
     _FALLBACK_SOCK_DIR = secure_dir
     return str(secure_dir / "%C")
@@ -2075,6 +2092,10 @@ def add_post_shot_args(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument("--quality", type=int, default=82, help="JPEG quality for post-action screenshot")
     subparser.add_argument("--max-width", type=int, default=0, help="Downscale post-action screenshot to max width in px")
     subparser.add_argument("--shot-annotate", action="store_true", help="Overlay Set-of-Marks UIA badges on post-action screenshot")
+    subparser.add_argument("--shot-region", default="", help="Optional physical rect 'x,y,width,height' for post-action screenshot")
+    subparser.add_argument("--redact-passwords", dest="redact_passwords", action="store_true", default=None, help="Mask IsPassword/ES_PASSWORD controls on post-action screenshot")
+    subparser.add_argument("--no-redact-passwords", dest="redact_passwords", action="store_false", default=argparse.SUPPRESS, help="Disable auto password masking on annotated post-action screenshot")
+    subparser.add_argument("--diff-bbox", action="store_true", help="Return physical bounding box [x,y,w,h] of pixels changed vs previous frame")
 
 
 def apply_post_shot_fields(payload: dict, args, fmt: str) -> None:
@@ -2087,6 +2108,13 @@ def apply_post_shot_fields(payload: dict, args, fmt: str) -> None:
             payload["max_width"] = int(args.max_width)
         if getattr(args, "shot_annotate", False):
             payload["annotate"] = True
+        shot_reg = str(getattr(args, "shot_region", "") or "").strip()
+        if shot_reg:
+            payload["shot_region"] = parse_rect_arg(shot_reg, "shot-region")
+        if getattr(args, "redact_passwords", None) is not None:
+            payload["redact_passwords"] = bool(args.redact_passwords)
+        if getattr(args, "diff_bbox", False):
+            payload["diff_bbox"] = True
 
 
 def apply_guard_fields(payload: dict, expected_layout_hash: str = "", require_active_console: bool = False) -> dict:
@@ -2130,8 +2158,8 @@ def execute_click_uia(
     strict_window_bounds=None,
     preserve_user_focus: bool = False,
     wait_ms: int = 350,
-    max_items: int = 80,
-    depth: int = 8,
+    max_items: int = 120,
+    depth: int = 14,
     timeout_ms: int = 2500,
     want_shot: bool = False,
     fmt: str = "jpeg",
@@ -2139,6 +2167,9 @@ def execute_click_uia(
     max_width: int = 0,
     shot_active_window: bool = False,
     shot_annotate: bool = False,
+    shot_region=None,
+    diff_bbox: bool = False,
+    redact_passwords=None,
     expected_layout_hash: str = "",
     require_active_console: bool = False,
     human: str = "off",
@@ -2224,6 +2255,17 @@ def execute_click_uia(
         payload["expect_pid"] = int(expect_pid)
     if int(expect_hwnd or 0) > 0:
         payload["expect_hwnd"] = int(expect_hwnd)
+    parsed_shot_region = None
+    if shot_region is not None and shot_region != "":
+        if isinstance(shot_region, str):
+            try:
+                parsed_shot_region = parse_rect_arg(shot_region, "shot_region")
+            except ValueError as exc:
+                return {"ok": False, "action": "click_uia", "error_code": "invalid_region", "error": str(exc)}
+        elif isinstance(shot_region, (list, tuple)) and len(shot_region) == 4 and all(isinstance(v, int) and not isinstance(v, bool) for v in shot_region) and shot_region[2] > 0 and shot_region[3] > 0:
+            parsed_shot_region = list(shot_region)
+        else:
+            return {"ok": False, "action": "click_uia", "error_code": "invalid_region", "error": "shot_region must be [x, y, width, height] with positive width/height"}
     if want_shot:
         if quality != 82:
             payload["quality"] = int(quality)
@@ -2233,6 +2275,12 @@ def execute_click_uia(
             payload["shot_active_window"] = True
         if shot_annotate:
             payload["annotate"] = True
+        if parsed_shot_region is not None:
+            payload["shot_region"] = parsed_shot_region
+        if diff_bbox:
+            payload["diff_bbox"] = True
+        if redact_passwords is not None:
+            payload["redact_passwords"] = bool(redact_passwords)
     apply_guard_fields(payload, expected_layout_hash, require_active_console)
     send_kw = {"timeout": timeout}
     if client is not None:
@@ -2290,6 +2338,10 @@ def execute_click_uia(
         }
         if middle:
             click_payload["middle"] = True
+        if strict_window_bounds is not None:
+            click_payload["strict_window_bounds"] = bool(strict_window_bounds)
+        if preserve_user_focus:
+            click_payload["preserve_user_focus"] = True
         if eff_human != "off":
             click_payload["human"] = eff_human
         if human_seed is not None:
@@ -2300,6 +2352,21 @@ def execute_click_uia(
             click_payload["expect_pid"] = int(expect_pid)
         if int(expect_hwnd or 0) > 0:
             click_payload["expect_hwnd"] = int(expect_hwnd)
+        if want_shot:
+            if quality != 82:
+                click_payload["quality"] = int(quality)
+            if max_width:
+                click_payload["max_width"] = int(max_width)
+            if shot_active_window:
+                click_payload["shot_active_window"] = True
+            if shot_annotate:
+                click_payload["annotate"] = True
+            if parsed_shot_region is not None:
+                click_payload["shot_region"] = parsed_shot_region
+            if diff_bbox:
+                click_payload["diff_bbox"] = True
+            if redact_passwords is not None:
+                click_payload["redact_passwords"] = bool(redact_passwords)
         apply_guard_fields(click_payload, expected_layout_hash, require_active_console)
         click_resp = send_request(cfg, click_payload, **send_kw)
         click_resp["action"] = "click_uia"
@@ -2383,7 +2450,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_uia = sub.add_parser("uia", parents=[shared], help="Dump Windows UI Automation tree of foreground window")
     p_uia.add_argument("--max", type=int, default=60)
-    p_uia.add_argument("--depth", type=int, default=8)
+    p_uia.add_argument("--depth", type=int, default=14)
     p_uia.add_argument("--timeout-ms", type=int, default=2500, help="Wall-clock UIA walk budget in ms (200..10000)")
 
     p_wait = sub.add_parser("wait-for", parents=[shared], help="Wait for window open/active/closed, UIA text, frame change, or stable frames")
@@ -2434,8 +2501,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_cuia.add_argument("--middle", action="store_true", help="Middle mouse button click")
     add_expect_target_args(p_cuia)
     p_cuia.add_argument("--wait-ms", type=int, default=350)
-    p_cuia.add_argument("--max", type=int, default=80)
-    p_cuia.add_argument("--depth", type=int, default=8)
+    p_cuia.add_argument("--max", type=int, default=120)
+    p_cuia.add_argument("--depth", type=int, default=14)
     p_cuia.add_argument("--timeout-ms", type=int, default=2500, help="Wall-clock UIA walk budget in ms (200..10000)")
     add_post_shot_args(p_cuia)
     add_guard_args(p_cuia)
@@ -2616,7 +2683,11 @@ def main(argv=None) -> int:
                 except ValueError as exc:
                     print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
                     return 2
-        apply_post_shot_fields(payload, args, fmt)
+        try:
+            apply_post_shot_fields(payload, args, fmt)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_region", "error": str(exc)}, ensure_ascii=False))
+            return 2
         timeout = max(20, int(max(200, min(30000, args.timeout_ms)) / 1000.0) + 15)
         shot_dest = args.shot
     elif args.cmd == "focus":
@@ -2639,7 +2710,11 @@ def main(argv=None) -> int:
             except ValueError as exc:
                 print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
                 return 2
-        apply_post_shot_fields(payload, args, fmt)
+        try:
+            apply_post_shot_fields(payload, args, fmt)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_region", "error": str(exc)}, ensure_ascii=False))
+            return 2
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         shot_dest = args.shot
     elif args.cmd == "click":
@@ -2675,10 +2750,10 @@ def main(argv=None) -> int:
                 payload["middle"] = True
         try:
             apply_expect_target_fields(payload, args)
+            apply_post_shot_fields(payload, args, fmt)
         except ValueError as exc:
             print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
             return 2
-        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         eff_h = apply_human_fields(payload, cfg, args)
         timeout = calc_action_timeout(args.wait_ms, human=eff_h, action="click")
@@ -2706,6 +2781,9 @@ def main(argv=None) -> int:
             quality=args.quality,
             max_width=args.max_width,
             shot_annotate=args.shot_annotate,
+            shot_region=getattr(args, "shot_region", ""),
+            diff_bbox=getattr(args, "diff_bbox", False),
+            redact_passwords=getattr(args, "redact_passwords", None),
             expected_layout_hash=args.expect_layout,
             require_active_console=args.require_active_console,
             human=cfg.get("human", "off"),
@@ -2730,10 +2808,10 @@ def main(argv=None) -> int:
         payload = {"action": "drag", "x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2, "steps": args.steps, "step_ms": args.step_ms, "right": args.right, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         try:
             apply_expect_target_fields(payload, args)
+            apply_post_shot_fields(payload, args, fmt)
         except ValueError as exc:
             print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
             return 2
-        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         eff_h = apply_human_fields(payload, cfg, args)
         drag_ms = min(100, max(2, int(args.steps))) * min(200, max(5, int(args.step_ms))) + 250 if eff_h == "off" else 0
@@ -2746,10 +2824,10 @@ def main(argv=None) -> int:
             payload["delta_x"] = args.delta_x
         try:
             apply_expect_target_fields(payload, args)
+            apply_post_shot_fields(payload, args, fmt)
         except ValueError as exc:
             print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
             return 2
-        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         eff_h = apply_human_fields(payload, cfg, args)
         timeout = calc_action_timeout(args.wait_ms, human=eff_h, action="scroll", delta=s_delta, delta_x=args.delta_x)
@@ -2784,10 +2862,10 @@ def main(argv=None) -> int:
             payload["press_enter"] = True
         try:
             apply_expect_target_fields(payload, args)
+            apply_post_shot_fields(payload, args, fmt)
         except ValueError as exc:
             print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
             return 2
-        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         eff_h = apply_human_fields(payload, cfg, args)
         if args.paste:
@@ -2818,10 +2896,10 @@ def main(argv=None) -> int:
         payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         try:
             apply_expect_target_fields(payload, args)
+            apply_post_shot_fields(payload, args, fmt)
         except ValueError as exc:
             print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
             return 2
-        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         eff_h = apply_human_fields(payload, cfg, args)
         timeout = calc_action_timeout(args.wait_ms, human=eff_h, action="key")
@@ -2878,10 +2956,10 @@ def main(argv=None) -> int:
             payload["pace_ms"] = pace_ms
         try:
             apply_expect_target_fields(payload, args)
+            apply_post_shot_fields(payload, args, fmt)
         except ValueError as exc:
             print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
             return 2
-        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         eff_h = apply_human_fields(payload, cfg, args)
         timeout = estimate_batch_timeout(norm_steps, human=eff_h, pace_ms=pace_ms)

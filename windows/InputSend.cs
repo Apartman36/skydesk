@@ -407,21 +407,26 @@ namespace WinSshGui
             return LoadKeyboardLayout("00000409", 0x00000080u /* KLF_NOTELLSHELL */);
         }
 
-        public static IntPtr PushEnLayout(IntPtr hwnd, bool enable)
+        public static IntPtr PushEnLayout(IntPtr hwnd, bool enable, out IntPtr layoutHwnd)
         {
+            layoutHwnd = hwnd;
             if (!enable || hwnd == IntPtr.Zero || IsHungAppWindow(hwnd)) return IntPtr.Zero;
+            GUITHREADINFO gti = new GUITHREADINFO();
+            gti.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+            if (GetGUIThreadInfo(0u, ref gti) && gti.hwndFocus != IntPtr.Zero && IsWindow(gti.hwndFocus) && !IsHungAppWindow(gti.hwndFocus))
+                layoutHwnd = gti.hwndFocus;
             uint pid;
-            uint tid = GetWindowThreadProcessId(hwnd, out pid);
+            uint tid = GetWindowThreadProcessId(layoutHwnd, out pid);
             if (tid == 0u) return IntPtr.Zero;
             IntPtr origHkl = GetKeyboardLayout(tid);
-            if (origHkl == IntPtr.Zero || (origHkl.ToInt64() & 0xFFFFL) == 0x0409L) return IntPtr.Zero;
+            if (origHkl == IntPtr.Zero || (origHkl.ToInt64() & 0x03FFL) == 0x0009L) return IntPtr.Zero;
             IntPtr enHkl = FindOrLoadEnHkl();
             if (enHkl == IntPtr.Zero || enHkl == origHkl) return IntPtr.Zero;
             IntPtr r;
-            SendMessageTimeout(hwnd, 0x0050u /* WM_INPUTLANGCHANGEREQUEST */, IntPtr.Zero, enHkl, 0x0002u, 150u, out r);
+            SendMessageTimeout(layoutHwnd, 0x0050u /* WM_INPUTLANGCHANGEREQUEST */, IntPtr.Zero, enHkl, 0x0002u, 150u, out r);
             if (GetKeyboardLayout(tid) != enHkl)
             {
-                PostMessage(hwnd, 0x0050u, IntPtr.Zero, enHkl);
+                PostMessage(layoutHwnd, 0x0050u, IntPtr.Zero, enHkl);
                 for (int i = 0; i < 4 && GetKeyboardLayout(tid) != enHkl; i++) Thread.Sleep(5);
             }
             return origHkl;
@@ -620,6 +625,7 @@ namespace WinSshGui
             List<INPUT> batch = new List<INPUT>(maxChunk);
             for (int i = 0; i < text.Length; i++)
             {
+                CheckHardwareKillSwitch();
                 char c = text[i];
                 if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') continue;
                 if (c == '\n' || c == '\r' || c == '\t')
