@@ -39,6 +39,7 @@ namespace WinSshGui
         public string Process;
         public Regex Rx;
         public string Excl;
+        public string ExclProc;
         public long Hwnd;
 
         public bool HasPos
@@ -46,9 +47,14 @@ namespace WinSshGui
             get { return !string.IsNullOrEmpty(Query) || !string.IsNullOrEmpty(Process) || Rx != null || Hwnd != 0L; }
         }
 
+        public bool HasNeg
+        {
+            get { return !string.IsNullOrEmpty(Excl) || !string.IsNullOrEmpty(ExclProc); }
+        }
+
         public WindowSelector WithQuery(string q)
         {
-            return new WindowSelector { Query = q, Process = Process, Rx = Rx, Excl = Excl, Hwnd = Hwnd };
+            return new WindowSelector { Query = q, Process = Process, Rx = Rx, Excl = Excl, ExclProc = ExclProc, Hwnd = Hwnd };
         }
 
         public bool Matches(IntPtr hWnd, string pname, string title)
@@ -64,6 +70,16 @@ namespace WinSshGui
             if (!string.IsNullOrEmpty(Excl) &&
                 title.IndexOf(Excl, StringComparison.OrdinalIgnoreCase) >= 0)
                 return false;
+            if (!string.IsNullOrEmpty(ExclProc))
+            {
+                string np = Program.NormalizeProcessName(pname);
+                string[] eps = ExclProc.Split(',');
+                for (int i = 0; i < eps.Length; i++)
+                {
+                    string cep = Program.NormalizeProcessName(eps[i]);
+                    if (cep.Length > 0 && string.Equals(np, cep, StringComparison.OrdinalIgnoreCase)) return false;
+                }
+            }
             if (Rx != null)
             {
                 try { if (!Rx.IsMatch(title)) return false; }
@@ -116,6 +132,7 @@ namespace WinSshGui
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT pt);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int idx);
         [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO g);
         [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT pt);
@@ -787,6 +804,7 @@ namespace WinSshGui
                 sel.Query = GetStr(sub, "query", "").Trim();
                 sel.Process = GetStr(sub, "process", "").Trim();
                 sel.Excl = GetStr(sub, "exclude_title", "").Trim();
+                sel.ExclProc = GetStr(sub, "exclude_process", "").Trim();
                 sel.Hwnd = GetLong(sub, "hwnd", 0L);
                 string subRx = GetStr(sub, "title_regex", "").Trim();
                 if (!string.IsNullOrEmpty(subRx)) sel.Rx = CompileTitleRegex(subRx);
@@ -795,6 +813,8 @@ namespace WinSshGui
             if (!string.IsNullOrEmpty(topProc)) sel.Process = topProc;
             string topExcl = GetStr(req, "exclude_title", "").Trim();
             if (!string.IsNullOrEmpty(topExcl)) sel.Excl = topExcl;
+            string topExclProc = GetStr(req, "exclude_process", "").Trim();
+            if (!string.IsNullOrEmpty(topExclProc)) sel.ExclProc = topExclProc;
             long topHwnd = GetLong(req, "hwnd", 0L);
             if (topHwnd < 0L || sel.Hwnd < 0L)
                 throw new AgentException("invalid_argument", "hwnd must be >= 0", 0, 0);
@@ -841,6 +861,52 @@ namespace WinSshGui
             return true;
         }
 
+        private static WindowInfo SelectBestWindowCandidate(List<WindowInfo> wins, WindowSelector sel)
+        {
+            WindowInfo best = wins[0];
+            int bestScore = int.MaxValue;
+            string q = (sel != null && !string.IsNullOrEmpty(sel.Query)) ? sel.Query : "";
+            string qNorm = NormalizeProcessName(q);
+            bool hasProc = (sel != null && !string.IsNullOrEmpty(sel.Process));
+            bool domainLike = (!hasProc && q.IndexOf('.') > 0);
+            for (int i = 0; i < wins.Count; i++)
+            {
+                WindowInfo c = wins[i];
+                int score = (!c.Clk && StaWorker.IsWindowOnCurrentDesktop(c.Hwnd)) ? 0 : 100;
+                if (q.Length > 0)
+                {
+                    string pNorm = NormalizeProcessName(c.Proc);
+                    if (string.Equals(pNorm, qNorm, StringComparison.OrdinalIgnoreCase)) score += 0;
+                    else if (string.Equals(c.Title, q, StringComparison.OrdinalIgnoreCase)) score += 1;
+                    else if (c.Title.StartsWith(q, StringComparison.OrdinalIgnoreCase)) score += 3;
+                    else score += 6;
+                    if (domainLike)
+                    {
+                        string pl = pNorm.ToLowerInvariant();
+                        if ("|chrome|msedge|firefox|brave|opera|vivaldi|arc|".IndexOf("|" + pl + "|", StringComparison.Ordinal) < 0)
+                            score += 2;
+                    }
+                }
+                if (score < bestScore) { bestScore = score; best = c; if (bestScore == 0) break; }
+            }
+            return best;
+        }
+
+        private static bool CheckWindowBoundsForPoint(int x, int y, IntPtr fallbackHwnd, Dictionary<string, object> req, Dictionary<string, object> resp)
+        {
+            long expH = GetLong(req, "expect_hwnd", 0L);
+            IntPtr boundHwnd = (expH > 0L) ? new IntPtr(expH) : fallbackHwnd;
+            Rectangle wr;
+            if (boundHwnd != IntPtr.Zero && Win32.TryGetWindowRect(boundHwnd, out wr) && !wr.Contains(x, y))
+            {
+                resp["window_rect"] = new int[] { wr.X, wr.Y, wr.Width, wr.Height };
+                resp["out_of_bounds"] = true;
+                Fail(resp, "wrong_target", "Point outside target window bounds");
+                return false;
+            }
+            return true;
+        }
+
         private static bool PerformPointHitCheck(int x, int y, Dictionary<string, object> req, Dictionary<string, object> resp)
         {
             Win32.ValidatePointOnMonitor(x, y);
@@ -848,7 +914,11 @@ namespace WinSshGui
             uint hitPid;
             string hitProc;
             resp["hit"] = Win32.GetHitInfoAtPoint(x, y, out rootHwnd, out rawHwnd, out hitPid, out hitProc);
-            return VerifyTargetExpectations(rootHwnd, rawHwnd, hitPid, hitProc, req, resp);
+            if (!VerifyTargetExpectations(rootHwnd, rawHwnd, hitPid, hitProc, req, resp)) return false;
+            bool hasExp = !string.IsNullOrEmpty(GetStr(req, "expect_process", "").Trim()) || GetInt(req, "expect_pid", 0) > 0 || GetLong(req, "expect_hwnd", 0L) > 0L;
+            bool strictBounds = hasExp && (!req.ContainsKey("strict_window_bounds") || GetBool(req, "strict_window_bounds"));
+            if (strictBounds && !CheckWindowBoundsForPoint(x, y, rootHwnd, req, resp)) return false;
+            return true;
         }
 
         private static bool CheckExpectProcessOnHwnd(IntPtr hwnd, Dictionary<string, object> req, Dictionary<string, object> resp)

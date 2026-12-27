@@ -38,8 +38,35 @@ namespace WinSshGui
         [PreserveSig] int BuildUpdatedCache(IUIAutomationCacheRequest cr, out IUIAutomationElement r);
         void g(); void h(); void i();
         [PreserveSig] int GetCachedPropertyValueEx(int id, int ign, [MarshalAs(UnmanagedType.Struct)] out object v);
-        void j(); void k(); void l(); void m(); void n();
+        void j(); void k();
+        [PreserveSig] int GetCurrentPattern(int pid, [MarshalAs(UnmanagedType.IUnknown)] out object pat);
+        void m(); void n();
         [PreserveSig] int GetCachedChildren(out IUIAutomationElementArray r);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059")]
+    internal interface IUIAutomationInvokePattern
+    {
+        [PreserveSig] int Invoke();
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70")]
+    internal interface IUIAutomationTogglePattern
+    {
+        [PreserveSig] int Toggle();
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("619be086-1f4e-4ee4-bafa-210128738730")]
+    internal interface IUIAutomationExpandCollapsePattern
+    {
+        [PreserveSig] int Expand();
+        [PreserveSig] int Collapse();
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("a8efa66a-0fda-421a-9194-38021f3578ea")]
+    internal interface IUIAutomationSelectionItemPattern
+    {
+        [PreserveSig] int Select();
     }
 
     [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a")]
@@ -80,11 +107,22 @@ namespace WinSshGui
             public bool Cached;
         }
 
+        internal sealed class UiaExtras
+        {
+            public string PatQuery;
+            public string PatRole;
+            public string PatName;
+            public Dictionary<string, object> PatMatched;
+            public bool PatInvoked;
+            public readonly List<int[]> PwdRects = new List<int[]>();
+        }
+
         private sealed class UiaWalkJob
         {
             public IntPtr Hwnd;
             public List<IntPtr> Pops;
             public int MaxN, MaxD, ToMs, Canc;
+            public UiaExtras Ex;
             public readonly object Lk = new object();
             public readonly List<Dictionary<string, object>> Res = new List<Dictionary<string, object>>();
             public bool Tr, To;
@@ -137,12 +175,66 @@ namespace WinSshGui
             return (TryGetComCachedProp(uia, el, propId, out o) && (o is bool)) ? (bool)o : defVal;
         }
 
+        private static int ScoreUiaMatch(string elRole, string elName, string elId, string q, string rf)
+        {
+            if (!string.IsNullOrEmpty(rf) && !string.Equals(elRole, rf, StringComparison.OrdinalIgnoreCase))
+                return int.MaxValue;
+            bool exact = string.Equals(elName, q, StringComparison.OrdinalIgnoreCase) || string.Equals(elId, q, StringComparison.OrdinalIgnoreCase);
+            bool sub = exact || elName.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 || elId.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!sub) return int.MaxValue;
+            bool isText = string.Equals(elRole, "Text", StringComparison.OrdinalIgnoreCase);
+            return exact ? (isText ? 2 : 1) : (isText ? 4 : 3);
+        }
+
+        private static bool TryExecuteElementPattern(IUIAutomationElement el, string patName)
+        {
+            int pid;
+            if (patName == "invoke") pid = 10000;
+            else if (patName == "toggle") pid = 10015;
+            else if (patName == "expand") pid = 10005;
+            else if (patName == "select") pid = 10010;
+            else return false;
+
+            object rawPat = null;
+            try
+            {
+                if (el.GetCurrentPattern(pid, out rawPat) != 0 || rawPat == null) return false;
+                if (patName == "invoke")
+                {
+                    IUIAutomationInvokePattern p = rawPat as IUIAutomationInvokePattern;
+                    return p != null && p.Invoke() == 0;
+                }
+                if (patName == "toggle")
+                {
+                    IUIAutomationTogglePattern p = rawPat as IUIAutomationTogglePattern;
+                    return p != null && p.Toggle() == 0;
+                }
+                if (patName == "expand")
+                {
+                    IUIAutomationExpandCollapsePattern p = rawPat as IUIAutomationExpandCollapsePattern;
+                    return p != null && p.Expand() == 0;
+                }
+                if (patName == "select")
+                {
+                    IUIAutomationSelectionItemPattern p = rawPat as IUIAutomationSelectionItemPattern;
+                    return p != null && p.Select() == 0;
+                }
+                return false;
+            }
+            catch (Exception) { return false; }
+            finally { ReleaseComSafe(rawPat); }
+        }
+
         private static bool TryRunUiaWalkCom(UiaWalkJob job, Stopwatch uiaSw)
         {
             object rawUia = null;
             IUIAutomation2 uia = null;
             IUIAutomationCacheRequest cr = null;
             IUIAutomationCondition ctrlCond = null;
+            IUIAutomationElement bestPatEl = null;
+            Dictionary<string, object> bestPatEntry = null;
+            int bestPatScore = int.MaxValue;
+            bool wantPat = (job.Ex != null && !string.IsNullOrEmpty(job.Ex.PatName) && !string.IsNullOrEmpty(job.Ex.PatQuery));
             var queue = new Queue<UiaComNode>();
 
             try
@@ -207,6 +299,7 @@ namespace WinSshGui
                     visited++;
                     int ctId = 0;
                     bool skipNode = false;
+                    bool keepEl = false;
 
                     try
                     {
@@ -227,8 +320,10 @@ namespace WinSshGui
                             if (TryGetComCachedProp(uia, el, 30003, out ctObj))
                                 ctId = Convert.ToInt32(ctObj, CultureInfo.InvariantCulture);
 
+                            bool isPassword = GetComBool(uia, el, 30019, false);
                             string roleName;
-                            if (InteractiveControlTypeIds.TryGetValue(ctId, out roleName))
+                            bool isInteractive = InteractiveControlTypeIds.TryGetValue(ctId, out roleName);
+                            if (isInteractive || (isPassword && job.Ex != null))
                             {
                                 bool isOffscreen = GetComBool(uia, el, 30022, false);
                                 object rectObj;
@@ -236,35 +331,57 @@ namespace WinSshGui
                                 double rSum = (rArr != null && rArr.Length >= 4) ? (rArr[0] + rArr[1] + rArr[2] + rArr[3]) : double.NaN;
                                 if (!isOffscreen && !double.IsNaN(rSum) && !double.IsInfinity(rSum) && rArr[2] >= 4.0 && rArr[3] >= 4.0)
                                 {
-                                    string name = GetComStr(uia, el, 30005, "");
-                                    string aid = GetComStr(uia, el, 30011, "");
-                                    if (name.Length > 0 || aid.Length > 0 || ctId == 50004)
+                                    int[] rectInt = new int[] { (int)rArr[0], (int)rArr[1], (int)rArr[2], (int)rArr[3] };
+                                    if (isPassword && job.Ex != null)
                                     {
-                                        bool isEnabled = GetComBool(uia, el, 30010, true);
-                                        bool isPassword = GetComBool(uia, el, 30019, false);
-                                        string valStr = null;
-                                        if (!isPassword) valStr = GetComStr(uia, el, 30045, null);
-                                        string sName = TruncateSafe(name, 120);
-                                        var entry = new Dictionary<string, object>
+                                        lock (job.Lk) { job.Ex.PwdRects.Add(rectInt); }
+                                    }
+                                    if (isInteractive)
+                                    {
+                                        string name = GetComStr(uia, el, 30005, "");
+                                        string aid = GetComStr(uia, el, 30011, "");
+                                        if (name.Length > 0 || aid.Length > 0 || ctId == 50004)
                                         {
-                                            {"role", roleName}, {"name", sName}, {"id", aid}, {"enabled", isEnabled},
-                                            {"rect", new int[] { (int)rArr[0], (int)rArr[1], (int)rArr[2], (int)rArr[3] }},
-                                            {"center", new int[] { (int)Math.Round(rArr[0] + rArr[2] / 2.0), (int)Math.Round(rArr[1] + rArr[3] / 2.0) }}
-                                        };
-                                        if (!string.IsNullOrEmpty(valStr) && !string.Equals(valStr, sName, StringComparison.Ordinal))
-                                            entry["value"] = TruncateSafe(valStr, 80);
-                                        string accKey = GetComStr(uia, el, 30006, null);
-                                        string acsKey = GetComStr(uia, el, 30007, null);
-                                        if (!string.IsNullOrEmpty(accKey)) entry["accelerator_key"] = TruncateSafe(accKey, 40);
-                                        if (!string.IsNullOrEmpty(acsKey)) entry["access_key"] = TruncateSafe(acsKey, 40);
-                                        lock (job.Lk)
-                                        {
-                                            if (job.Res.Count < job.MaxN) { entry["index"] = job.Res.Count + 1; job.Res.Add(entry); }
+                                            bool isEnabled = GetComBool(uia, el, 30010, true);
+                                            string valStr = null;
+                                            if (!isPassword) valStr = GetComStr(uia, el, 30045, null);
+                                            string sName = TruncateSafe(name, 120);
+                                            var entry = new Dictionary<string, object>
+                                            {
+                                                {"role", roleName}, {"name", sName}, {"id", aid}, {"enabled", isEnabled},
+                                                {"rect", rectInt},
+                                                {"center", new int[] { (int)Math.Round(rArr[0] + rArr[2] / 2.0), (int)Math.Round(rArr[1] + rArr[3] / 2.0) }}
+                                            };
+                                            if (isPassword) entry["is_password"] = true;
+                                            if (!string.IsNullOrEmpty(valStr) && !string.Equals(valStr, sName, StringComparison.Ordinal))
+                                                entry["value"] = TruncateSafe(valStr, 80);
+                                            string accKey = GetComStr(uia, el, 30006, null);
+                                            string acsKey = GetComStr(uia, el, 30007, null);
+                                            if (!string.IsNullOrEmpty(accKey)) entry["accelerator_key"] = TruncateSafe(accKey, 40);
+                                            if (!string.IsNullOrEmpty(acsKey)) entry["access_key"] = TruncateSafe(acsKey, 40);
+                                            lock (job.Lk)
+                                            {
+                                                if (job.Res.Count < job.MaxN) { entry["index"] = job.Res.Count + 1; job.Res.Add(entry); }
+                                            }
+                                            if (wantPat)
+                                            {
+                                                int pScore = ScoreUiaMatch(roleName, sName, aid, job.Ex.PatQuery, job.Ex.PatRole);
+                                                if (pScore < bestPatScore)
+                                                {
+                                                    ReleaseComSafe(bestPatEl);
+                                                    bestPatEl = el;
+                                                    bestPatEntry = entry;
+                                                    bestPatScore = pScore;
+                                                    keepEl = true;
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+
+                        if (wantPat && bestPatScore == 1) break;
 
                         if (!skipNode && depth < job.MaxD && !LeafControlTypeIds.Contains(ctId) && !IsUiaExpired(job, uiaSw))
                         {
@@ -307,15 +424,25 @@ namespace WinSshGui
                     catch (Exception) { }
                     finally
                     {
-                        ReleaseComSafe(el);
+                        if (!keepEl) ReleaseComSafe(el);
                     }
                 }
-                if (queue.Count > 0) job.Tr = true;
+                if (queue.Count > 0 && !(wantPat && bestPatScore == 1)) job.Tr = true;
+                if (wantPat && bestPatEl != null && !IsUiaExpired(job, uiaSw))
+                {
+                    bool invoked = TryExecuteElementPattern(bestPatEl, job.Ex.PatName);
+                    lock (job.Lk)
+                    {
+                        job.Ex.PatMatched = bestPatEntry;
+                        job.Ex.PatInvoked = invoked;
+                    }
+                }
                 return true;
             }
             catch (Exception) { return false; }
             finally
             {
+                ReleaseComSafe(bestPatEl);
                 while (queue.Count > 0) ReleaseComSafe(queue.Dequeue().El);
                 ReleaseComSafe(ctrlCond);
                 ReleaseComSafe(cr);
@@ -340,7 +467,7 @@ namespace WinSshGui
             }
         }
 
-        private static List<Dictionary<string, object>> GetUiaElements(IntPtr th, int maxN, int maxD, int toMs, out bool tr, out bool to)
+        private static List<Dictionary<string, object>> GetUiaElements(IntPtr th, int maxN, int maxD, int toMs, out bool tr, out bool to, UiaExtras ex)
         {
             tr = false;
             to = false;
@@ -369,15 +496,40 @@ namespace WinSshGui
                     if (attempt == 0) { to = true; tr = true; return new List<Dictionary<string, object>>(); }
                     break;
                 }
-                UiaWalkJob job = new UiaWalkJob { Hwnd = hwnd, Pops = popupHwnds, MaxN = maxN, MaxD = maxD, ToMs = bud };
+                UiaExtras jobEx = (ex != null) ? new UiaExtras { PatQuery = ex.PatQuery, PatRole = ex.PatRole, PatName = ex.PatName } : null;
+                UiaWalkJob job = new UiaWalkJob { Hwnd = hwnd, Pops = popupHwnds, MaxN = maxN, MaxD = maxD, ToMs = bud, Ex = jobEx };
                 ThreadPool.QueueUserWorkItem(RunUiaWalkWorker, job);
                 bool aTimed, aTrunc;
                 if (!job.Done.Wait(bud)) { Interlocked.Exchange(ref job.Canc, 1); aTimed = true; aTrunc = true; }
                 else { aTimed = job.To; aTrunc = job.Tr; }
                 List<Dictionary<string, object>> cur;
-                lock (job.Lk) { cur = new List<Dictionary<string, object>>(job.Res); }
-                if (attempt == 0) { res = cur; tr = aTrunc; to = aTimed; }
-                else { if (cur.Count > res.Count) { res = cur; tr = aTrunc; to = aTimed; } break; }
+                List<int[]> curPwds = null;
+                Dictionary<string, object> curPatMatched = null;
+                bool curPatInvoked = false;
+                lock (job.Lk)
+                {
+                    cur = new List<Dictionary<string, object>>(job.Res);
+                    if (jobEx != null)
+                    {
+                        if (jobEx.PwdRects.Count > 0) curPwds = new List<int[]>(jobEx.PwdRects);
+                        curPatMatched = jobEx.PatMatched;
+                        curPatInvoked = jobEx.PatInvoked;
+                    }
+                }
+                bool takeCur = (attempt == 0) || (cur.Count > res.Count) || curPatInvoked || (curPwds != null && ex != null && ex.PwdRects.Count == 0);
+                if (takeCur)
+                {
+                    res = cur; tr = aTrunc; to = aTimed;
+                    if (ex != null)
+                    {
+                        ex.PwdRects.Clear();
+                        if (curPwds != null) ex.PwdRects.AddRange(curPwds);
+                        ex.PatMatched = curPatMatched;
+                        ex.PatInvoked = curPatInvoked;
+                    }
+                }
+                if (attempt == 1) break;
+                if (curPatInvoked) break;
                 if (to || res.Count > 8) break;
                 bool hasDom = false;
                 for (int i = 0; i < res.Count; i++)
@@ -396,24 +548,19 @@ namespace WinSshGui
             return res ?? new List<Dictionary<string, object>>();
         }
 
+        private static List<Dictionary<string, object>> GetUiaElements(IntPtr th, int maxN, int maxD, int toMs, out bool tr, out bool to)
+        {
+            return GetUiaElements(th, maxN, maxD, toMs, out tr, out to, null);
+        }
+
         private static Dictionary<string, object> SelectBestUiaMatch(List<Dictionary<string, object>> els, string q, string rf)
         {
             Dictionary<string, object> best = null;
             int bestScore = int.MaxValue;
-            bool hasRoleFilter = !string.IsNullOrEmpty(rf);
 
             foreach (Dictionary<string, object> el in els)
             {
-                string elRole = GetStr(el, "role", "");
-                if (hasRoleFilter && !string.Equals(elRole, rf, StringComparison.OrdinalIgnoreCase)) continue;
-                string elName = GetStr(el, "name", "");
-                string elId = GetStr(el, "id", "");
-                bool exact = string.Equals(elName, q, StringComparison.OrdinalIgnoreCase) || string.Equals(elId, q, StringComparison.OrdinalIgnoreCase);
-                bool sub = exact || elName.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 || elId.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
-                if (!sub) continue;
-
-                bool isText = string.Equals(elRole, "Text", StringComparison.OrdinalIgnoreCase);
-                int score = exact ? (isText ? 2 : 1) : (isText ? 4 : 3);
+                int score = ScoreUiaMatch(GetStr(el, "role", ""), GetStr(el, "name", ""), GetStr(el, "id", ""), q, rf);
                 if (score < bestScore) { bestScore = score; best = el; if (bestScore == 1) break; }
             }
             return best;
@@ -430,8 +577,18 @@ namespace WinSshGui
             string roleFilter = GetStr(req, "role", "").Trim();
             bool frameChange = GetBool(req, "frame_change");
             string fromHash = GetStr(req, "from_frame_hash", "").Trim();
+            int stableFrames = 0;
+            if (req.ContainsKey("stable_frames") && req["stable_frames"] != null)
+            {
+                stableFrames = GetInt(req, "stable_frames", -1);
+                if (stableFrames < 2 || stableFrames > 20)
+                {
+                    Fail(resp, "invalid_argument", "stable_frames must be 2..20");
+                    return;
+                }
+            }
 
-            if (string.IsNullOrEmpty(winTitle) && string.IsNullOrEmpty(activeWin) && string.IsNullOrEmpty(winClosed) && !hasStructWin && string.IsNullOrEmpty(uiaText) && !frameChange)
+            if (string.IsNullOrEmpty(winTitle) && string.IsNullOrEmpty(activeWin) && string.IsNullOrEmpty(winClosed) && !hasStructWin && string.IsNullOrEmpty(uiaText) && !frameChange && stableFrames < 2)
             {
                 Fail(resp, "invalid_argument", "Missing wait_for condition");
                 return;
@@ -461,6 +618,10 @@ namespace WinSshGui
             if (frameChange && string.IsNullOrEmpty(fromHash))
                 fromHash = CaptureQuickFrameHash(monIdx, virtScreen, capActive, waitRegion, waitMaxW);
 
+            string lastStableHash = null;
+            int stableCount = 0;
+            bool frameChangedSeen = !frameChange;
+
             bool useWinEvents = (winSel != null) || (activeSel != null) || (closedSel != null);
             if (useWinEvents) StaWorker.AcquireWindowEventWaiter();
             try
@@ -468,6 +629,7 @@ namespace WinSshGui
                 while (_running)
                 {
                     if (IsLocked()) { resp["locked"] = true; Fail(resp, "locked", "Locked"); return; }
+                    Win32.CheckHardwareKillSwitch();
 
                     long evSeq = useWinEvents ? StaWorker.GetWindowEventSeq() : 0L;
                     bool allMatched = true;
@@ -502,11 +664,50 @@ namespace WinSshGui
                         if (found == null) allMatched = false;
                         else matchInfo["uia_element"] = found;
                     }
-                    if (allMatched && frameChange)
+
+                    if (!allMatched)
+                    {
+                        lastStableHash = null;
+                        stableCount = 0;
+                    }
+                    else if (frameChange || stableFrames >= 2)
                     {
                         string curHash = CaptureQuickFrameHash(monIdx, virtScreen, capActive, waitRegion, waitMaxW);
-                        if (string.Equals(curHash, fromHash, StringComparison.OrdinalIgnoreCase)) allMatched = false;
-                        else { matchInfo["from_frame_hash"] = fromHash; matchInfo["frame_hash"] = curHash; }
+                        if (stableFrames >= 2)
+                        {
+                            if (!frameChangedSeen)
+                            {
+                                if (!string.Equals(curHash, fromHash, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    frameChangedSeen = true;
+                                    lastStableHash = curHash;
+                                    stableCount = 1;
+                                }
+                                allMatched = false;
+                            }
+                            else
+                            {
+                                if (lastStableHash != null && string.Equals(curHash, lastStableHash, StringComparison.OrdinalIgnoreCase))
+                                    stableCount++;
+                                else
+                                {
+                                    lastStableHash = curHash;
+                                    stableCount = 1;
+                                }
+                                if (stableCount >= stableFrames)
+                                {
+                                    if (frameChange) matchInfo["from_frame_hash"] = fromHash;
+                                    matchInfo["frame_hash"] = curHash;
+                                    matchInfo["stable_frames"] = stableCount;
+                                }
+                                else allMatched = false;
+                            }
+                        }
+                        else if (frameChange)
+                        {
+                            if (string.Equals(curHash, fromHash, StringComparison.OrdinalIgnoreCase)) allMatched = false;
+                            else { matchInfo["from_frame_hash"] = fromHash; matchInfo["frame_hash"] = curHash; }
+                        }
                     }
 
                     if (allMatched)
@@ -522,7 +723,7 @@ namespace WinSshGui
                     int sleepMs = (int)Math.Min((long)pollMs, timeoutMs - elapsed);
                     if (sleepMs > 0)
                     {
-                        if (useWinEvents && (!winCondMatched || (string.IsNullOrEmpty(uiaText) && !frameChange)))
+                        if (useWinEvents && (!winCondMatched || (string.IsNullOrEmpty(uiaText) && !frameChange && stableFrames < 2)))
                             StaWorker.WaitWindowEventChange(evSeq, sleepMs);
                         else
                             Thread.Sleep(sleepMs);

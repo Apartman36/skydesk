@@ -309,6 +309,10 @@ namespace WinSshGui
         [DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] p, int cb);
         [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint c, uint t);
         [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+        [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint idThread);
+        [DllImport("user32.dll")] public static extern int GetKeyboardLayoutList(int nBuff, [Out] IntPtr[] lpList);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayout(string pwszKLID, uint flags);
 
         [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion u; }
         [StructLayout(LayoutKind.Explicit)] public struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public HARDWAREINPUT hi; }
@@ -329,8 +333,19 @@ namespace WinSshGui
 
         public static void RecordExpectedCursor(int x, int y) { HasExpCur = true; ExpCurX = x; ExpCurY = y; }
 
+        public static void CheckHardwareKillSwitch()
+        {
+            if ((GetAsyncKeyState(0x11) & 0x8000) != 0 &&
+                (GetAsyncKeyState(0x12) & 0x8000) != 0 &&
+                (GetAsyncKeyState(0x13) & 0x8000) != 0)
+            {
+                throw new AgentException("user_interrupted", "Hardware kill-switch (Ctrl+Alt+Pause)", 0, 0);
+            }
+        }
+
         public static void CheckCursorNotInterrupted(int expX, int expY)
         {
+            CheckHardwareKillSwitch();
             EnsureThreadDpiAware();
             POINT cur;
             if (!GetCursorPos(out cur)) return;
@@ -342,6 +357,86 @@ namespace WinSshGui
                 int dist = (int)Math.Round(Math.Sqrt(distSq));
                 throw new AgentException("user_interrupted", "Cursor moved " + dist + "px", dist, USER_INTERRUPT_PX);
             }
+        }
+
+        public static void SleepInterruptible(int ms)
+        {
+            if (ms <= 0) return;
+            int rem = ms;
+            while (rem > 0)
+            {
+                int slice = rem > 40 ? 40 : rem;
+                Thread.Sleep(slice);
+                rem -= slice;
+                if (HasExpCur) CheckCursorNotInterrupted(ExpCurX, ExpCurY);
+                else CheckHardwareKillSwitch();
+            }
+        }
+
+        public static bool IsChordHotkey(ushort[] vks)
+        {
+            if (vks == null || vks.Length < 2) return false;
+            bool hasMod = false, hasAlpha = false;
+            for (int i = 0; i < vks.Length; i++)
+            {
+                ushort vk = vks[i];
+                if (vk == 0x11 || vk == 0xA2 || vk == 0xA3 || vk == 0x12 || vk == 0xA4 || vk == 0xA5 || vk == 0x5B || vk == 0x5C)
+                    hasMod = true;
+                else if ((vk >= 0x41 && vk <= 0x5A) || (vk >= 0xBA && vk <= 0xDF))
+                    hasAlpha = true;
+            }
+            return hasMod && hasAlpha;
+        }
+
+        private static IntPtr FindOrLoadEnHkl()
+        {
+            int cnt = GetKeyboardLayoutList(0, null);
+            if (cnt > 0 && cnt <= 64)
+            {
+                IntPtr[] list = new IntPtr[cnt];
+                int n = GetKeyboardLayoutList(cnt, list);
+                IntPtr enAny = IntPtr.Zero;
+                for (int i = 0; i < n; i++)
+                {
+                    int lid = unchecked((int)(list[i].ToInt64() & 0xFFFFL));
+                    if (lid == 0x0409) return list[i];
+                    if (enAny == IntPtr.Zero && (lid & 0x03FF) == 0x0009) enAny = list[i];
+                }
+                if (enAny != IntPtr.Zero) return enAny;
+            }
+            return LoadKeyboardLayout("00000409", 0x00000080u /* KLF_NOTELLSHELL */);
+        }
+
+        public static IntPtr PushEnLayout(IntPtr hwnd, bool enable)
+        {
+            if (!enable || hwnd == IntPtr.Zero || IsHungAppWindow(hwnd)) return IntPtr.Zero;
+            uint pid;
+            uint tid = GetWindowThreadProcessId(hwnd, out pid);
+            if (tid == 0u) return IntPtr.Zero;
+            IntPtr origHkl = GetKeyboardLayout(tid);
+            if (origHkl == IntPtr.Zero || (origHkl.ToInt64() & 0xFFFFL) == 0x0409L) return IntPtr.Zero;
+            IntPtr enHkl = FindOrLoadEnHkl();
+            if (enHkl == IntPtr.Zero || enHkl == origHkl) return IntPtr.Zero;
+            IntPtr r;
+            SendMessageTimeout(hwnd, 0x0050u /* WM_INPUTLANGCHANGEREQUEST */, IntPtr.Zero, enHkl, 0x0002u, 150u, out r);
+            if (GetKeyboardLayout(tid) != enHkl)
+            {
+                PostMessage(hwnd, 0x0050u, IntPtr.Zero, enHkl);
+                for (int i = 0; i < 4 && GetKeyboardLayout(tid) != enHkl; i++) Thread.Sleep(5);
+            }
+            return origHkl;
+        }
+
+        public static void PopEnLayout(IntPtr hwnd, IntPtr origHkl)
+        {
+            if (origHkl == IntPtr.Zero || hwnd == IntPtr.Zero || !IsWindow(hwnd) || IsHungAppWindow(hwnd)) return;
+            try
+            {
+                IntPtr r;
+                if (SendMessageTimeout(hwnd, 0x0050u, IntPtr.Zero, origHkl, 0x0002u, 150u, out r) == IntPtr.Zero)
+                    PostMessage(hwnd, 0x0050u, IntPtr.Zero, origHkl);
+            }
+            catch (Exception) { }
         }
 
         public static bool IsClipboardMarkedPrivate()

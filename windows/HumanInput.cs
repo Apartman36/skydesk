@@ -155,6 +155,7 @@ namespace WinSshGui
 
         private static void CheckCursorNotInterruptedLagSafe(int expX, int expY, int prevX, int prevY, double moveDist)
         {
+            Win32.CheckHardwareKillSwitch();
             Win32.EnsureThreadDpiAware();
             Win32.POINT cur;
             if (!Win32.GetCursorPos(out cur)) return;

@@ -112,6 +112,10 @@ namespace WinSshGui
         private static readonly object _aLock = new object();
         private static readonly DibSurface _capSurface = new DibSurface();
         private static readonly DibSurface _winSurface = new DibSurface();
+        private static byte[] _prevFrameBuf;
+        private static int _prevFrameW;
+        private static int _prevFrameH;
+        private static Rectangle _prevFrameBounds;
         private static string _annotId;
         private static IntPtr _aHwnd;
         private static string _aLay;
@@ -189,6 +193,131 @@ namespace WinSshGui
             hash *= 0xff51afd7ed558ccdUL;
             hash ^= (hash >> 33);
             return hash.ToString("x16", CultureInfo.InvariantCulture);
+        }
+
+        private static bool IsBlankFrame(DibSurface surf)
+        {
+            int w = surf.Width, h = surf.Height;
+            byte[] buf = surf.HashBuf;
+            if (w <= 0 || h <= 0 || buf == null || buf.Length < surf.Stride * h) return false;
+            int x0 = w / 20, x1 = Math.Max(x0 + 1, w - x0);
+            int y0 = h / 20, y1 = Math.Max(y0 + 1, h - y0);
+            int stepX = Math.Max(1, (x1 - x0) / 16);
+            int stepY = Math.Max(1, (y1 - y0) / 16);
+            int firstIdx = y0 * surf.Stride + x0 * 4;
+            byte b0 = buf[firstIdx], g0 = buf[firstIdx + 1], r0 = buf[firstIdx + 2];
+            bool allBlack = true;
+            bool allUniform = true;
+            for (int y = y0; y < y1; y += stepY)
+            {
+                int row = y * surf.Stride;
+                for (int x = x0; x < x1; x += stepX)
+                {
+                    int idx = row + x * 4;
+                    byte b = buf[idx], g = buf[idx + 1], r = buf[idx + 2];
+                    if (allBlack && (b > 4 || g > 4 || r > 4)) allBlack = false;
+                    if (allUniform && (Math.Abs(b - b0) > 3 || Math.Abs(g - g0) > 3 || Math.Abs(r - r0) > 3)) allUniform = false;
+                    if (!allBlack && !allUniform) return false;
+                }
+            }
+            return allBlack || allUniform;
+        }
+
+        private static int[] ComputeDiffBbox(DibSurface surf, Rectangle bounds, double sx, double sy, out double changedRatio)
+        {
+            changedRatio = 0.0;
+            int w = surf.Width, h = surf.Height, total = surf.Stride * h;
+            byte[] cur = surf.HashBuf;
+            if (w <= 0 || h <= 0 || cur == null || cur.Length < total) return null;
+
+            int[] diffBox = null;
+            if (_prevFrameBuf != null && _prevFrameW == w && _prevFrameH == h && _prevFrameBounds == bounds && _prevFrameBuf.Length >= total)
+            {
+                int step = (w * h > 300000) ? 2 : 1;
+                int minX = w, minY = h, maxX = -1, maxY = -1;
+                int changedPts = 0, totalPts = 0;
+                for (int y = 0; y < h; y += step)
+                {
+                    int row = y * surf.Stride;
+                    for (int x = 0; x < w; x += step)
+                    {
+                        totalPts++;
+                        int idx = row + x * 4;
+                        int db = cur[idx] - _prevFrameBuf[idx]; if (db < 0) db = -db;
+                        int dg = cur[idx + 1] - _prevFrameBuf[idx + 1]; if (dg < 0) dg = -dg;
+                        int dr = cur[idx + 2] - _prevFrameBuf[idx + 2]; if (dr < 0) dr = -dr;
+                        if (db + dg + dr > 12)
+                        {
+                            changedPts++;
+                            if (x < minX) minX = x;
+                            if (y < minY) minY = y;
+                            if (x > maxX) maxX = x;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+                if (maxX >= minX && maxY >= minY)
+                {
+                    int px = bounds.X + (int)Math.Floor(minX * sx);
+                    int py = bounds.Y + (int)Math.Floor(minY * sy);
+                    int pw = Math.Max(1, Math.Min(bounds.Right - px, (int)Math.Ceiling((maxX - minX + step) * sx)));
+                    int ph = Math.Max(1, Math.Min(bounds.Bottom - py, (int)Math.Ceiling((maxY - minY + step) * sy)));
+                    diffBox = new int[] { px, py, pw, ph };
+                    changedRatio = (totalPts > 0) ? Math.Round(changedPts / (double)totalPts, 4) : 0.0;
+                }
+            }
+
+            if (_prevFrameBuf == null || _prevFrameBuf.Length < total || (_prevFrameBuf.Length > total * 4 && _prevFrameBuf.Length > 8 * 1024 * 1024))
+                _prevFrameBuf = new byte[total];
+            Buffer.BlockCopy(cur, 0, _prevFrameBuf, 0, total);
+            _prevFrameW = w;
+            _prevFrameH = h;
+            _prevFrameBounds = bounds;
+            return diffBox;
+        }
+
+        private static void CollectFastWin32PasswordRects(IntPtr targetHwnd, List<int[]> dst)
+        {
+            if (targetHwnd == IntPtr.Zero || Win32.IsHungAppWindow(targetHwnd)) return;
+            uint pid;
+            uint tid = Win32.GetWindowThreadProcessId(targetHwnd, out pid);
+            if (tid == 0u) return;
+            Win32.GUITHREADINFO gti = new Win32.GUITHREADINFO();
+            gti.cbSize = (uint)Marshal.SizeOf(typeof(Win32.GUITHREADINFO));
+            if (Win32.GetGUIThreadInfo(tid, ref gti) && gti.hwndFocus != IntPtr.Zero)
+            {
+                int style = Win32.GetWindowLong(gti.hwndFocus, -16 /* GWL_STYLE */);
+                if ((style & 0x0020 /* ES_PASSWORD */) != 0)
+                {
+                    Win32.RECT wr;
+                    if (Win32.GetWindowRect(gti.hwndFocus, out wr) && wr.Right > wr.Left && wr.Bottom > wr.Top)
+                        dst.Add(new int[] { wr.Left, wr.Top, wr.Right - wr.Left, wr.Bottom - wr.Top });
+                }
+            }
+        }
+
+        private static int RedactPasswordRectsOnBitmap(Bitmap outBmp, Rectangle bounds, double sx, double sy, List<int[]> pwdRects)
+        {
+            if (pwdRects == null || pwdRects.Count == 0) return 0;
+            int outW = outBmp.Width, outH = outBmp.Height, redacted = 0;
+            using (Graphics g = Graphics.FromImage(outBmp))
+            using (SolidBrush maskBrush = new SolidBrush(Color.Black))
+            {
+                for (int i = 0; i < pwdRects.Count; i++)
+                {
+                    int[] r = pwdRects[i];
+                    if (r == null || r.Length < 4) continue;
+                    Rectangle inter = Rectangle.Intersect(new Rectangle(r[0], r[1], r[2], r[3]), bounds);
+                    if (inter.Width < 2 || inter.Height < 2) continue;
+                    int dx = Math.Max(0, Math.Min(outW - 1, (int)Math.Floor((inter.X - bounds.X) / sx)));
+                    int dy = Math.Max(0, Math.Min(outH - 1, (int)Math.Floor((inter.Y - bounds.Y) / sy)));
+                    int dw = Math.Max(2, Math.Min(outW - dx, (int)Math.Ceiling(inter.Width / sx)));
+                    int dh = Math.Max(2, Math.Min(outH - dy, (int)Math.Ceiling(inter.Height / sy)));
+                    g.FillRectangle(maskBrush, dx, dy, dw, dh);
+                    redacted++;
+                }
+            }
+            return redacted;
         }
 
         private static bool BlitSurface(IntPtr dstHdc, int outW, int outH, IntPtr srcHdc, int sx, int sy, int sw, int sh)
@@ -328,6 +457,9 @@ namespace WinSshGui
             WindowSelector winSel = isShotAction ? ParseWindowSelector(req, "window", true) : null;
             string ifChangedFrom = GetStr(req, "if_changed_from", "").Trim();
             bool annotate = GetBool(req, "annotate") || GetBool(req, "shot_annotate");
+            bool wantDiffBbox = GetBool(req, "diff_bbox");
+            bool explicitRedact = req.ContainsKey("redact_passwords");
+            bool redactPasswords = explicitRedact ? GetBool(req, "redact_passwords") : annotate;
 
             WindowInfo bgWin = null;
             if (winSel != null && winSel.HasPos)
@@ -335,29 +467,40 @@ namespace WinSshGui
                 List<WindowInfo> matchedWins = Win32.EnumerateTopLevelWindows(winSel, 0, false);
                 if (matchedWins.Count == 0)
                     throw new AgentException("window_not_found", "Window not found", 0, 0);
-                bgWin = matchedWins[0];
-                foreach (WindowInfo cand in matchedWins)
-                {
-                    if (!cand.Clk && StaWorker.IsWindowOnCurrentDesktop(cand.Hwnd)) { bgWin = cand; break; }
-                }
+                bgWin = SelectBestWindowCandidate(matchedWins, winSel);
                 if (Win32.IsIconic(bgWin.Hwnd))
                     throw new AgentException("window_minimized", "Window minimized", 0, 0);
                 if (Win32.IsHungAppWindow(bgWin.Hwnd))
                     throw new AgentException("target_hung", "Target hung", 0, 0);
             }
-            else if (winSel != null && !string.IsNullOrEmpty(winSel.Excl))
+            else if (winSel != null && winSel.HasNeg)
             {
-                throw new AgentException("invalid_argument", "exclude_title needs selector", 0, 0);
+                throw new AgentException("invalid_argument", "exclude_title/exclude_process needs selector", 0, 0);
             }
 
             List<Dictionary<string, object>> uiaForAnnotate = null;
-            IntPtr targetHwndForAnnotate = IntPtr.Zero;
+            List<int[]> pwdRects = null;
+            IntPtr targetHwndForAnnotate = (bgWin != null) ? bgWin.Hwnd : Win32.GetForegroundWindow();
             int annotMax = Math.Max(1, Math.Min(300, GetInt(req, "annotate_max", 60)));
             if (annotate)
             {
-                targetHwndForAnnotate = (bgWin != null) ? bgWin.Hwnd : Win32.GetForegroundWindow();
+                UiaExtras annotEx = redactPasswords ? new UiaExtras() : null;
                 bool tmpTrunc, tmpTimedOut;
-                uiaForAnnotate = GetUiaElements(targetHwndForAnnotate, Math.Min(300, annotMax + 40), GetInt(req, "annotate_depth", 8), GetInt(req, "annotate_timeout_ms", 2000), out tmpTrunc, out tmpTimedOut);
+                uiaForAnnotate = GetUiaElements(targetHwndForAnnotate, Math.Min(300, annotMax + 40), GetInt(req, "annotate_depth", 8), GetInt(req, "annotate_timeout_ms", 2000), out tmpTrunc, out tmpTimedOut, annotEx);
+                if (annotEx != null)
+                {
+                    pwdRects = annotEx.PwdRects;
+                    CollectFastWin32PasswordRects(targetHwndForAnnotate, pwdRects);
+                }
+            }
+            else if (redactPasswords)
+            {
+                UiaExtras pwdEx = new UiaExtras();
+                CollectFastWin32PasswordRects(targetHwndForAnnotate, pwdEx.PwdRects);
+                bool pTrunc, pTimed;
+                try { GetUiaElements(targetHwndForAnnotate, 80, 8, 600, out pTrunc, out pTimed, pwdEx); }
+                catch (Exception) { }
+                pwdRects = pwdEx.PwdRects;
             }
 
             lock (_captureLock)
@@ -408,6 +551,7 @@ namespace WinSshGui
 
                 string frameHash = ComputeFrameHash(targetSurf);
                 resp["frame_hash"] = frameHash;
+                if (IsBlankFrame(targetSurf)) resp["blank_frame"] = true;
                 if (!string.IsNullOrEmpty(ifChangedFrom) && string.Equals(frameHash, ifChangedFrom, StringComparison.OrdinalIgnoreCase))
                 {
                     resp["unchanged"] = true;
@@ -416,8 +560,23 @@ namespace WinSshGui
 
                 double sx = b.Width / (double)outW;
                 double sy = b.Height / (double)outH;
+                if (wantDiffBbox)
+                {
+                    double diffRatio;
+                    int[] diffBox = ComputeDiffBbox(targetSurf, b, sx, sy, out diffRatio);
+                    if (diffBox != null)
+                    {
+                        resp["diff_bbox"] = diffBox;
+                        resp["diff_changed_ratio"] = diffRatio;
+                    }
+                }
                 using (Bitmap outBmp = new Bitmap(outW, outH, targetSurf.Stride, PixelFormat.Format32bppRgb, targetSurf.Bits))
                 {
+                    if (redactPasswords && pwdRects != null && pwdRects.Count > 0)
+                    {
+                        int redCount = RedactPasswordRectsOnBitmap(outBmp, b, sx, sy, pwdRects);
+                        if (redCount > 0) resp["redacted_passwords"] = redCount;
+                    }
                     if (annotate && uiaForAnnotate != null)
                     {
                         bool cacheAnnot = (bgWin == null || bgWin.Hwnd == Win32.GetForegroundWindow());
@@ -519,7 +678,14 @@ namespace WinSshGui
         {
             bool wantShot = GetBool(req, "want_shot");
             if (batchDepth > 0 && !wantShot) return;
-            if (wantShot) CaptureIntoResp(req, resp, null);
+            if (wantShot)
+            {
+                Rectangle? postReg = null;
+                string postRegErr;
+                if (req.ContainsKey("shot_region") && !TryParseRectArray(req, "shot_region", out postReg, out postRegErr))
+                    throw new AgentException("invalid_region", postRegErr, 0, 0);
+                CaptureIntoResp(req, resp, postReg);
+            }
             resp["screen"] = GetScreenInfo();
             AttachCurSession(resp);
             resp["layout_hash"] = ComputeLayoutHash();

@@ -15,7 +15,7 @@ namespace WinSshGui
 {
     internal static partial class Program
     {
-        private const string VERSION = "4.0.0";
+        private const string VERSION = "5.0.0";
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_BATCH_WAIT_STEP_MS = 15000;
         private const int MAX_BATCH_WAIT_TOTAL_MS = 60000;
@@ -29,7 +29,7 @@ namespace WinSshGui
         private static int _actCli = 0;
         private static readonly SemaphoreSlim _cSlots = new SemaphoreSlim(MAX_CONCURRENT_CLIENTS, MAX_CONCURRENT_CLIENTS);
         private static readonly object _inputLock = new object();
-        private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "annotation_id", "timed_out", "match", "warning" };
+        private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "blank_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "pattern_used", "pattern_fallback", "annotation_id", "timed_out", "match", "warning" };
         private static readonly int CurPid;
         private static readonly int CurSid;
 
@@ -192,6 +192,7 @@ namespace WinSshGui
                 {
                     _capSurface.Dispose();
                     _winSurface.Dispose();
+                    _prevFrameBuf = null; _prevFrameW = 0; _prevFrameH = 0;
                     if (_bFont != null) { try { _bFont.Dispose(); } catch (Exception) { } _bFont = null; }
                 }
             }
@@ -354,6 +355,13 @@ namespace WinSshGui
             else Win32.SendVkCombo(vks);
         }
 
+        private static void SendKeyWithLayout(IntPtr fg, ushort[] vks, bool ensureEn, HumanProfile hp, ref SplitMix64 rng)
+        {
+            IntPtr origHkl = Win32.PushEnLayout(fg, ensureEn);
+            try { SendKeyOrHuman(vks, hp, ref rng); }
+            finally { Win32.PopEnLayout(fg, origHkl); }
+        }
+
         private static void PauseOrSleep(HumanProfile hp, ref SplitMix64 rng, int ms)
         {
             if (hp != null) HumanInput.SleepPause(hp, ref rng, 0);
@@ -435,6 +443,8 @@ namespace WinSshGui
 
             string expectedLayout = GetStr(req, "expected_layout_hash", "").Trim();
             bool requireActiveConsole = GetBool(req, "require_active_console");
+            bool preserveFocus = (batchDepth == 0 && isMutating && action != "focus" && GetBool(req, "preserve_user_focus"));
+            IntPtr savedUserFg = preserveFocus ? Win32.GetForegroundWindow() : IntPtr.Zero;
 
             try
             {
@@ -489,11 +499,7 @@ namespace WinSshGui
                         if (!TryParseRectArray(req, "rect", out fRect, out fRectErr)) { Fail(resp, "invalid_argument", fRectErr); break; }
                         List<WindowInfo> matchedWins = Win32.EnumerateTopLevelWindows(focusSel, 0, false);
                         if (matchedWins.Count == 0) { Fail(resp, "window_not_found", "Window not found"); resp["open_windows"] = OpenWins(); break; }
-                        WindowInfo targetWin = matchedWins[0];
-                        foreach (WindowInfo cand in matchedWins)
-                        {
-                            if (!cand.Clk && StaWorker.IsWindowOnCurrentDesktop(cand.Hwnd)) { targetWin = cand; break; }
-                        }
+                        WindowInfo targetWin = SelectBestWindowCandidate(matchedWins, focusSel);
                         if (fState == "close")
                         {
                             if (matchedWins.Count != 1)
@@ -581,11 +587,33 @@ namespace WinSshGui
                         HumanProfile cuiaHp = HumanInput.ParseProfile(req);
                         string uq = GetStr(req, "query", "").Trim();
                         if (string.IsNullOrEmpty(uq)) { Fail(resp, "invalid_argument", "Empty query"); break; }
+                        string uRole = GetStr(req, "role", "").Trim();
+                        string patName = GetStr(req, "pattern", "").Trim().ToLowerInvariant();
+                        if (!string.IsNullOrEmpty(patName) && patName != "invoke" && patName != "toggle" && patName != "expand" && patName != "select")
+                        { Fail(resp, "invalid_argument", "Invalid pattern: " + patName); break; }
                         IntPtr fgBeforeWalk = Win32.GetForegroundWindow();
                         uint fgBeforePid = Win32.GetWindowPid(fgBeforeWalk);
+                        UiaExtras patEx = null;
+                        if (!string.IsNullOrEmpty(patName))
+                        {
+                            if (batchDepth == 0 && !CheckMutatingGuardrails(req, resp, sessionId, isActiveConsole, sw)) return resp;
+                            if (!CheckExpectProcessOnHwnd(fgBeforeWalk, req, resp)) break;
+                            Win32.CheckTargetWindowAccess(fgBeforeWalk, true);
+                            patEx = new UiaExtras { PatQuery = uq, PatRole = uRole, PatName = patName };
+                        }
                         bool cTrunc, cTimed;
-                        List<Dictionary<string, object>> uiaElems = GetUiaElements(fgBeforeWalk, GetInt(req, "max", 80), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out cTrunc, out cTimed);
-                        Dictionary<string, object> matchedEl = SelectBestUiaMatch(uiaElems, uq, GetStr(req, "role", "").Trim());
+                        List<Dictionary<string, object>> uiaElems = GetUiaElements(fgBeforeWalk, GetInt(req, "max", 80), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out cTrunc, out cTimed, patEx);
+                        if (patEx != null && patEx.PatInvoked)
+                        {
+                            resp["pattern_used"] = patName;
+                            resp["matched"] = patEx.PatMatched;
+                            if (cTimed) resp["timed_out"] = true;
+                            Thread.Sleep(ClampWait(req, "wait_ms", 350));
+                            AttachPostAction(req, resp, batchDepth);
+                            break;
+                        }
+                        if (patEx != null) resp["pattern_fallback"] = true;
+                        Dictionary<string, object> matchedEl = (patEx != null && patEx.PatMatched != null) ? patEx.PatMatched : SelectBestUiaMatch(uiaElems, uq, uRole);
                         if (matchedEl == null)
                         {
                             Fail(resp, "element_not_found", "Not found: " + uq);
@@ -636,6 +664,12 @@ namespace WinSshGui
                             !ReqInt(req, "x2", out dragX2) || !ReqInt(req, "y2", out dragY2))
                         { Fail(resp, "invalid_argument", "drag needs x1,y1,x2,y2"); break; }
                         if (!PerformPointHitCheck(dragX1, dragY1, req, resp)) break;
+                        if (GetBool(req, "strict_window_bounds"))
+                        {
+                            Win32.POINT dp1; dp1.X = dragX1; dp1.Y = dragY1;
+                            IntPtr dragRoot = Win32.GetRootHwnd(Win32.WindowFromPoint(dp1));
+                            if (!CheckWindowBoundsForPoint(dragX2, dragY2, dragRoot, req, resp)) break;
+                        }
                         bool dragRb = GetBool(req, "right");
                         if (dragHp != null)
                         {
@@ -711,10 +745,11 @@ namespace WinSshGui
                             break;
                         }
                         Win32.CheckTargetWindowAccess(Win32.GetForegroundWindow(), true);
+                        bool typeEnsureEn = !req.ContainsKey("ensure_en_layout") || GetBool(req, "ensure_en_layout");
                         string typeText = GetStr(req, "text", "");
                         if (GetBool(req, "clear"))
                         {
-                            SendKeyOrHuman(new ushort[] { 0x11, 0x41 }, typeHp, ref typeRng); PauseOrSleep(typeHp, ref typeRng, 40);
+                            SendKeyWithLayout(Win32.GetForegroundWindow(), new ushort[] { 0x11, 0x41 }, typeEnsureEn, typeHp, ref typeRng); PauseOrSleep(typeHp, ref typeRng, 40);
                             SendKeyOrHuman(new ushort[] { 0x08 }, typeHp, ref typeRng); PauseOrSleep(typeHp, ref typeRng, 40);
                         }
                         if (GetBool(req, "paste") && !string.IsNullOrEmpty(typeText))
@@ -731,7 +766,7 @@ namespace WinSshGui
                             ClipboardSnapshot snap = StaWorker.SaveAndSetClipboard(typeText, out seqAfterSet);
                             try
                             {
-                                SendKeyOrHuman(new ushort[] { 0x11, 0x56 }, typeHp, ref typeRng);
+                                SendKeyWithLayout(Win32.GetForegroundWindow(), new ushort[] { 0x11, 0x56 }, typeEnsureEn, typeHp, ref typeRng);
                                 Thread.Sleep(pasteDelayMs);
                             }
                             finally
@@ -778,8 +813,10 @@ namespace WinSshGui
                             vks.Add(vk);
                         }
                         if (vks.Count == 0) throw new ArgumentException("Empty combo");
+                        ushort[] vkArr = vks.ToArray();
+                        bool keyEnsureEn = req.ContainsKey("ensure_en_layout") ? GetBool(req, "ensure_en_layout") : Win32.IsChordHotkey(vkArr);
                         SplitMix64 keyRng = (keyHp != null) ? HumanInput.CreateRng(req) : default(SplitMix64);
-                        SendKeyOrHuman(vks.ToArray(), keyHp, ref keyRng);
+                        SendKeyWithLayout(fgKey, vkArr, keyEnsureEn, keyHp, ref keyRng);
                         Thread.Sleep(ClampWait(req, "wait_ms", 200));
                         AttachPostAction(req, resp, batchDepth);
                         break;
@@ -815,6 +852,13 @@ namespace WinSshGui
                         string batchExpProc = GetStr(req, "expect_process", "").Trim();
                         int batchExpPid = GetInt(req, "expect_pid", 0);
                         long batchExpHwnd = GetLong(req, "expect_hwnd", 0L);
+                        int paceMs = GetInt(req, "pace_ms", 0);
+                        if (paceMs < 0 || paceMs > 5000)
+                        { Fail(resp, "invalid_argument", "pace_ms must be 0..5000"); break; }
+                        bool hasBatchStrict = req.ContainsKey("strict_window_bounds");
+                        bool batchStrict = hasBatchStrict && GetBool(req, "strict_window_bounds");
+                        bool hasBatchEnsureEn = req.ContainsKey("ensure_en_layout");
+                        bool batchEnsureEn = hasBatchEnsureEn && GetBool(req, "ensure_en_layout");
                         string batchHuman = HumanInput.ValidateProfileName(req);
                         HumanProfile batchHp = HumanInput.ParseProfile(req);
                         long batchSeed;
@@ -854,13 +898,16 @@ namespace WinSshGui
                                     failedStep = stepIdx;
                                     break;
                                 }
-                                if (stepIdx > 0)
+                                try
                                 {
-                                    try
+                                    Win32.CheckHardwareKillSwitch();
+                                    if (stepIdx > 0)
                                     {
                                         if (Win32.HasExpCur) Win32.CheckCursorNotInterrupted(Win32.ExpCurX, Win32.ExpCurY);
                                         if (prevStepAct != "wait_for" && stepAct != "wait_for")
                                         {
+                                            if (paceMs > 0 && prevStepAct != "sleep" && stepAct != "sleep")
+                                                Win32.SleepInterruptible(paceMs);
                                             HumanProfile gapHp = batchHp;
                                             object gObj;
                                             if (stepReq.TryGetValue("human", out gObj) && gObj is string && !string.IsNullOrWhiteSpace((string)gObj))
@@ -868,14 +915,14 @@ namespace WinSshGui
                                             if (gapHp != null) HumanInput.SleepPause(gapHp, ref batchRng, 2);
                                         }
                                     }
-                                    catch (AgentException kex)
-                                    {
-                                        Fail(resp, kex.ErrorCode, kex.Message);
-                                        resp["delta_px"] = kex.Arg1;
-                                        resp["threshold_px"] = kex.Arg2;
-                                        failedStep = stepIdx;
-                                        break;
-                                    }
+                                }
+                                catch (AgentException kex)
+                                {
+                                    Fail(resp, kex.ErrorCode, kex.Message);
+                                    resp["delta_px"] = kex.Arg1;
+                                    resp["threshold_px"] = kex.Arg2;
+                                    failedStep = stepIdx;
+                                    break;
                                 }
                                 if (requireActiveConsole) effectiveStep["require_active_console"] = true;
                                 if (!string.IsNullOrEmpty(expectedLayout))
@@ -899,6 +946,8 @@ namespace WinSshGui
                                     if (!string.IsNullOrEmpty(batchExpProc) && !effectiveStep.ContainsKey("expect_process")) effectiveStep["expect_process"] = batchExpProc;
                                     if (batchExpPid > 0 && !effectiveStep.ContainsKey("expect_pid")) effectiveStep["expect_pid"] = batchExpPid;
                                     if (batchExpHwnd > 0L && !effectiveStep.ContainsKey("expect_hwnd")) effectiveStep["expect_hwnd"] = batchExpHwnd;
+                                    if (hasBatchStrict && !effectiveStep.ContainsKey("strict_window_bounds")) effectiveStep["strict_window_bounds"] = batchStrict;
+                                    if (hasBatchEnsureEn && !effectiveStep.ContainsKey("ensure_en_layout")) effectiveStep["ensure_en_layout"] = batchEnsureEn;
                                     if (!string.IsNullOrEmpty(batchHuman))
                                     {
                                         object shObj;
@@ -1000,6 +1049,26 @@ namespace WinSshGui
             {
                 Fail(resp, "invalid_argument", argEx.Message);
                 AttachSession(resp, sessionId, isActiveConsole);
+            }
+            finally
+            {
+                if (preserveFocus && savedUserFg != IntPtr.Zero && Win32.IsWindow(savedUserFg) && !Win32.IsIconic(savedUserFg) &&
+                    !string.Equals(GetStr(resp, "error_code", ""), "user_interrupted", StringComparison.Ordinal))
+                {
+                    try
+                    {
+                        if (Win32.GetForegroundWindow() != savedUserFg)
+                        {
+                            Win32.FocusWindowPreserveState(savedUserFg);
+                            resp["focus_restored"] = (Win32.GetForegroundWindow() == savedUserFg);
+                        }
+                        else if ((bool)resp["ok"])
+                        {
+                            resp["focus_restored"] = true;
+                        }
+                    }
+                    catch (Exception) { resp["focus_restored"] = false; }
+                }
             }
 
             resp["exec_ms"] = sw.ElapsedMilliseconds;
