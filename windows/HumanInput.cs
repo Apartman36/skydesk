@@ -44,22 +44,26 @@ namespace WinSshGui
 
     internal sealed class HumanProfile
     {
-        // Flat float[105] (3 x 35: subtle, natural, casual)
+        // Flat float[114] (3 x 38: subtle, natural, casual)
         // Indices: 0:a 1:b 2:c 3:dMin 4:dMax 5:kArc 6:aMax 7:ovP 8:dOv 9:ovMin 10:ovMax 11:jAmp 12:rSet
         // 13:hMed 14:hMin 15:hMax 16:dwMed 17:dwMin 18:dwMax 19:dblMed 20:dragM 21:grab 22:drop
         // 23:wpm 24:kMed 25:kMin 26:kMax 27:thW 28:thMin 29:thMax 30:sMin 31:sMax 32:scMed 33:scMin 34:scMax
+        // 35:ouTh 36:ouSig 37:ouCap
         private static readonly float[] All = new float[] {
             110, 45, 0.18f, 120, 650, 0.06f, 24, 0.05f, 250, 0.02f, 0.04f, 0.20f, 6,
             25, 12, 50, 55, 35, 95, 75, 1.20f, 40, 35, 150, 35, 20, 60, 0, 0, 0, 40, 90, 35, 20, 65,
+            6.0f, 3.0f, 2.5f,
             260, 85, 0.40f, 280, 1500, 0.10f, 42, 0.20f, 120, 0.02f, 0.06f, 0.35f, 6,
             55, 25, 110, 85, 50, 145, 105, 1.35f, 75, 65, 95, 68, 38, 115, 12, 250, 450, 120, 260, 65, 35, 130,
+            4.5f, 7.5f, 6.5f,
             340, 110, 0.55f, 380, 2100, 0.14f, 65, 0.35f, 100, 0.03f, 0.07f, 0.65f, 8,
-            95, 45, 190, 105, 60, 190, 130, 1.50f, 110, 95, 62, 92, 50, 155, 8, 350, 650, 180, 380, 95, 50, 190
+            95, 45, 190, 105, 60, 190, 130, 1.50f, 110, 95, 62, 92, 50, 155, 8, 350, 650, 180, 380, 95, 50, 190,
+            3.5f, 12.5f, 11.0f
         };
         public readonly string Name;
         public readonly int Idx;
         public readonly float[] V;
-        private HumanProfile(string n, int idx) { Name = n; Idx = idx; V = new float[35]; Array.Copy(All, idx * 35, V, 0, 35); }
+        private HumanProfile(string n, int idx) { Name = n; Idx = idx; V = new float[38]; Array.Copy(All, idx * 38, V, 0, 38); }
 
         public static readonly HumanProfile Subtle = new HumanProfile("subtle", 0);
         public static readonly HumanProfile Natural = new HumanProfile("natural", 1);
@@ -221,11 +225,35 @@ namespace WinSshGui
             double arcMag = Math.Min(v[6], v[5] * dist) * rng.Range(0.4, 1.0) * (allowOv ? 1.0 : 0.4);
             double arc = rng.NextDouble() < 0.5 ? -arcMag : arcMag;
             double ov = (allowOv && dist >= v[8] && rng.NextDouble() < v[7]) ? dist * rng.Range(v[9], v[10]) : 0.0;
-            double c2Ov = ov > 0.0 ? Math.Min(0.22 * dist, 3.5 * ov) : 0.0;
+            double c2Ov = Math.Min(0.22 * dist, 3.5 * ov);
 
             // Peekaboo single-segment soft overshoot cubic Bezier
             double c1x = sx + 0.28 * dx + arc * nx, c1y = sy + 0.28 * dy + arc * ny;
             double c2x = tx + c2Ov * dHatX - 0.22 * arc * nx, c2y = ty + c2Ov * dHatY - 0.22 * arc * ny;
+
+            // Plamondon Sigma-Lognormal asymmetric velocity profile + optional Meyer corrective sub-movement
+            double mu1 = rng.Range(-0.88, -0.68), s1 = rng.Range(0.44, 0.56), t02 = 0.0, w2 = 0.0;
+            if (ov > 0.0) { t02 = rng.Range(0.62, 0.70); w2 = rng.Range(0.14, 0.22); }
+            double[] uProg = new double[steps + 1];
+            double cum = 0.0;
+            for (int k = 1; k <= steps; k++)
+            {
+                double tk = (k - 0.5) / steps, d1 = (Math.Log(tk) - mu1) / s1;
+                double vk = Math.Exp(-0.5 * d1 * d1) / (tk * s1);
+                if (w2 > 0.0 && tk > t02 + 1e-6)
+                {
+                    double t2 = tk - t02, d2 = (Math.Log(t2) + 1.45) / 0.35;
+                    vk += w2 * Math.Exp(-0.5 * d2 * d2) / (t2 * 0.35);
+                }
+                uProg[k] = (cum += vk);
+            }
+            for (int k = 1; k < steps; k++) uProg[k] /= cum;
+            uProg[steps] = 1.0;
+
+            // Ornstein-Uhlenbeck lateral drift + 8-12 Hz physiological tremor
+            double dtSec = (durMs / 1000.0) / steps, sqrtDt = Math.Sqrt(dtSec);
+            double theta = v[35], ouSig = v[36], ouCap = v[37] * (allowOv ? 1.0 : 0.75), ou = 0.0;
+            double tau = 2.0 * Math.PI, trOmega = tau * rng.Range(8.0, 12.0), trPhi = rng.NextDouble() * tau;
 
             long startTicks = Stopwatch.GetTimestamp();
             long durTicks = Math.Max(1L, (long)Math.Round(durMs * TicksPerMs));
@@ -233,6 +261,11 @@ namespace WinSshGui
 
             for (int i = 1; i <= steps; i++)
             {
+                if (i < steps)
+                {
+                    ou += (-theta * ou * dtSec) + (ouSig * sqrtDt * rng.NextGaussian());
+                    if (ou > ouCap) ou = ouCap; else if (ou < -ouCap) ou = -ouCap;
+                }
                 long targetTicks = startTicks + (durTicks * i) / steps;
                 long now = Stopwatch.GetTimestamp();
                 if (i < steps && now >= targetTicks + stepTicks) continue;
@@ -243,13 +276,12 @@ namespace WinSshGui
                 if (i == steps) { ix = tx; iy = ty; }
                 else
                 {
-                    double t = (double)i / steps, u = (t * t * t) * (10.0 + t * (-15.0 + 6.0 * t)), om = 1.0 - u;
-                    double om2 = om * om, u2 = u * u;
-                    double bx = om2 * om * sx + 3.0 * om2 * u * c1x + 3.0 * om * u2 * c2x + u2 * u * tx;
-                    double by = om2 * om * sy + 3.0 * om2 * u * c1y + 3.0 * om * u2 * c2y + u2 * u * ty;
-                    double jit = rng.Range(-1.0, 1.0) * v[11] * Math.Sin(Math.PI * u) * Math.Min(1.0, (dist * om) / v[12]);
-                    ix = (int)Math.Round(bx + jit * nx);
-                    iy = (int)Math.Round(by + jit * ny);
+                    double u = uProg[i], om = 1.0 - u, b0 = om * om * om, b1 = 3.0 * om * om * u, b2 = 3.0 * om * u * u, b3 = u * u * u;
+                    double bx = b0 * sx + b1 * c1x + b2 * c2x + b3 * tx, by = b0 * sy + b1 * c1y + b2 * c2y + b3 * ty;
+                    double env = Math.Sin(Math.PI * u) * Math.Min(1.0, (dist * om) / v[12]);
+                    double lat = (ou + v[11] * Math.Sin(trOmega * (i * dtSec) + trPhi)) * env;
+                    ix = (int)Math.Round(bx + lat * nx);
+                    iy = (int)Math.Round(by + lat * ny);
                     if (hasVs)
                     {
                         ix = Win32.Clamp(ix, vs.X, vs.X + vs.Width - 1);

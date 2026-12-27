@@ -818,7 +818,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         prog_src = self.cs_files["Program.cs"]
         auth_src = self.cs_files["ProtocolAuth.cs"]
 
-        # Profiles, SplitMix64, Box-Muller, Peekaboo cubic Bezier, Min-Jerk, jitter, timers
+        # Profiles, SplitMix64, Box-Muller, Peekaboo cubic Bezier, Sigma-Lognormal, Meyer sub-movement, OU drift, 8-12 Hz tremor, timers
         for tok in (
             '"subtle"',
             '"natural"',
@@ -826,6 +826,9 @@ class TestCSharpV20Audit(unittest.TestCase):
             "110, 45, 0.18f, 120, 650",
             "260, 85, 0.40f, 280, 1500",
             "340, 110, 0.55f, 380, 2100",
+            "6.0f, 3.0f, 2.5f",
+            "4.5f, 7.5f, 6.5f",
+            "3.5f, 12.5f, 11.0f",
             "0x9E3779B97F4A7C15UL",
             "0xBF58476D1CE4E5B9UL",
             "0x94D049BB133111EBUL",
@@ -833,7 +836,17 @@ class TestCSharpV20Audit(unittest.TestCase):
             "Math.Exp(sigma * NextGaussian())",
             "0.28 * dx",
             "0.22 * arc",
-            "10.0 + t * (-15.0 + 6.0 * t)",
+            "rng.Range(-0.88, -0.68)",
+            "rng.Range(0.44, 0.56)",
+            "double[] uProg = new double[steps + 1];",
+            "uProg[steps] = 1.0;",
+            "rng.Range(0.62, 0.70)",
+            "rng.Range(0.14, 0.22)",
+            "Math.Log(t2) + 1.45",
+            "(-theta * ou * dtSec) + (ouSig * sqrtDt * rng.NextGaussian())",
+            "(allowOv ? 1.0 : 0.75)",
+            "rng.Range(8.0, 12.0)",
+            "Math.Sin(trOmega * (i * dtSec) + trPhi)",
             "Math.Sin(Math.PI * u)",
             '[DllImport("winmm.dll")]',
             "timeBeginPeriod(1u)",
@@ -864,6 +877,10 @@ class TestCSharpV20Audit(unittest.TestCase):
         ):
             with self.subTest(human_tok=tok):
                 self.assertIn(tok, human_src)
+
+        # Symmetric minimum-jerk and uncorrelated white-noise jitter replaced by biomechanical model
+        self.assertNotIn("10.0 + t * (-15.0 + 6.0 * t)", human_src)
+        self.assertNotIn("rng.Range(-1.0, 1.0)", human_src)
 
         # Transparent ExtraInfoTag preserved in human mode (no IntPtr.Zero dwExtraInfo override)
         self.assertNotIn("MakeMouseInput(nx, ny, 0xC001u, 0u, IntPtr.Zero)", human_src)
@@ -913,7 +930,22 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertTrue(doc_path.is_file(), "Missing docs/HUMAN_INPUT.md")
         doc_txt = doc_path.read_text(encoding="utf-8")
         self.assertNotIn("instant input injection", doc_txt.lower())
-        for tok in ("instant synthetic input", "LLMHF_INJECTED", "0x57534732", "SendInput", "WIN_SSH_GUI_HUMAN", "feat/human-input", "subtle", "natural", "casual"):
+        for tok in (
+            "instant synthetic input",
+            "LLMHF_INJECTED",
+            "0x57534732",
+            "SendInput",
+            "WIN_SSH_GUI_HUMAN",
+            "feat/human-input",
+            "feat/human-biomech",
+            "Sigma-Lognormal",
+            "Meyer",
+            "Ornstein-Uhlenbeck",
+            "8–12 Hz",
+            "subtle",
+            "natural",
+            "casual",
+        ):
             self.assertIn(tok, doc_txt)
         for forbidden in ("anti-detect", "bypass detection", "stealth mode", "evade bot"):
             self.assertNotIn(forbidden, doc_txt.lower())
