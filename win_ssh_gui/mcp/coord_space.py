@@ -7,6 +7,8 @@ import threading
 _LAST_SHOT_LOCK = threading.Lock()
 _LAST_SHOT_META = None
 _TARGET_SHOT_META = {}
+_STICKY_REGIONS = {}
+_LAST_FRAME_HASHES = {}
 
 
 class _ShotCoordError(Exception):
@@ -66,6 +68,19 @@ def _parse_rect_param(val, name: str) -> list:
     return nums
 
 
+def _parse_region_str(raw: str, name: str = "region") -> list:
+    parts = [p.strip() for p in str(raw).split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"{name} must be 'x,y,width,height' (4 comma-separated integers)")
+    try:
+        nums = [int(p) for p in parts]
+    except ValueError:
+        raise ValueError(f"{name} must contain 4 integers: {raw!r}")
+    if nums[2] <= 0 or nums[3] <= 0:
+        raise ValueError(f"{name} width and height must be positive")
+    return nums
+
+
 def _step_truthy_for_csharp(val) -> bool:
     """Fail-closed truthiness check matching C# Convert.ToBoolean coercions."""
     if val is None or val is False:
@@ -101,6 +116,37 @@ def _clear_shot_meta() -> None:
     with _LAST_SHOT_LOCK:
         _LAST_SHOT_META = None
         _TARGET_SHOT_META.clear()
+        _STICKY_REGIONS.clear()
+        _LAST_FRAME_HASHES.clear()
+
+
+def _get_sticky_region(target: str = None):
+    with _LAST_SHOT_LOCK:
+        reg = _STICKY_REGIONS.get(target)
+        return list(reg) if isinstance(reg, list) else None
+
+
+def _set_sticky_region(region, target: str = None) -> None:
+    with _LAST_SHOT_LOCK:
+        if region is None:
+            _STICKY_REGIONS.pop(target, None)
+        else:
+            _STICKY_REGIONS[target] = list(region)
+
+
+def _get_last_frame_hash(target: str = None, scope: str = "") -> str:
+    with _LAST_SHOT_LOCK:
+        return str(_LAST_FRAME_HASHES.get((target, scope), "") or "")
+
+
+def _set_last_frame_hash(frame_hash: str, target: str = None, scope: str = "") -> None:
+    fh = str(frame_hash or "").strip()
+    if not fh:
+        return
+    with _LAST_SHOT_LOCK:
+        if len(_LAST_FRAME_HASHES) > 64:
+            _LAST_FRAME_HASHES.clear()
+        _LAST_FRAME_HASHES[(target, scope)] = fh
 
 
 def _last_shot_was_active_window(target: str = None) -> bool:

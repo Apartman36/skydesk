@@ -210,13 +210,32 @@ def _fuzz_mcp_coords_and_args(fdp: atheris.FuzzedDataProvider) -> None:
         except (KeyError, ValueError, TypeError):
             pass
 
-        # Fuzz synthetic step-level human/human_seed validation inside batch policy
+        # Fuzz synthetic step-level human/human_seed/pattern/stable_frames validation inside batch policy
         cand_h = fdp.ConsumeUnicodeNoSurrogates(24)
         cand_seed = fdp.ConsumeIntInRange(-100000, 100000) if fdp.ConsumeBool() else fdp.ConsumeUnicodeNoSurrogates(16)
+        cand_pat = fdp.ConsumeUnicodeNoSurrogates(24)
+        cand_sf = fdp.ConsumeIntInRange(-5, 30) if fdp.ConsumeBool() else fdp.ConsumeUnicodeNoSurrogates(8)
+        for synth_steps in (
+            [{"action": "click", "x": 10, "y": 20, "human": cand_h, "human_seed": cand_seed}],
+            [{"action": "click_uia", "query": "OK", "pattern": cand_pat}],
+            [{"action": "wait_for", "stable_frames": cand_sf}],
+        ):
+            try:
+                mcp_mod._validate_batch_steps_policy(synth_steps)
+            except (ValueError, TypeError):
+                pass
+
+        # Fuzz sticky region string parser and UIA list deduplicator
+        cand_reg = fdp.ConsumeUnicodeNoSurrogates(40)
         try:
-            mcp_mod._validate_batch_steps_policy([{"action": "click", "x": 10, "y": 20, "human": cand_h, "human_seed": cand_seed}])
-        except (ValueError, TypeError):
+            reg_parsed = mcp_mod._parse_region_str(cand_reg)
+            assert len(reg_parsed) == 4 and reg_parsed[2] > 0 and reg_parsed[3] > 0
+        except ValueError:
             pass
+
+        if isinstance(parsed.get("elements"), list):
+            deduped, omitted = mcp_mod._deduplicate_list_items(parsed["elements"])
+            assert isinstance(deduped, list) and isinstance(omitted, int) and omitted >= 0
 
         ok, blocks = mcp_mod.response_to_content(parsed)
         assert isinstance(ok, bool) and isinstance(blocks, list) and len(blocks) >= 1

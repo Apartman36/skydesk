@@ -29,7 +29,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "4.0.0"
+VERSION = "5.0.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -640,8 +640,9 @@ def _step_truthy_for_csharp(val) -> bool:
     return True
 
 
-def estimate_batch_timeout(steps: list, human: str = "off") -> int:
+def estimate_batch_timeout(steps: list, human: str = "off", pace_ms: int = 0) -> int:
     top_human = normalize_human_profile(human, default="off")
+    eff_pace = max(0, min(5000, _safe_int(pace_ms, 0)))
     total_ms = 0
     wait_budget_ms = 0
     prev_act = None
@@ -654,8 +655,11 @@ def estimate_batch_timeout(steps: list, human: str = "off") -> int:
             step_h = normalize_human_profile(raw_step_h, default=top_human) if raw_step_h is not None else top_human
         except ValueError:
             step_h = top_human
-        if prev_act is not None and step_h != "off" and prev_act != "wait_for" and act != "wait_for":
-            total_ms += _HUMAN_TIMEOUT_PARAMS[step_h]["gap"]
+        if prev_act is not None and prev_act != "wait_for" and act != "wait_for":
+            if eff_pace > 0 and prev_act != "sleep" and act != "sleep":
+                total_ms += eff_pace
+            if step_h != "off":
+                total_ms += _HUMAN_TIMEOUT_PARAMS[step_h]["gap"]
         prev_act = act
         if act == "sleep":
             total_ms += _clamp_wait_ms(st.get("ms", 300), 300)
@@ -2006,6 +2010,11 @@ def add_expect_target_args(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument("--expect-process", default="", help="Fail closed (wrong_target) if target window process does not match")
     subparser.add_argument("--expect-pid", type=int, default=0, help="Fail closed (wrong_target) if target window PID does not match")
     subparser.add_argument("--expect-hwnd", type=int, default=0, help="Fail closed (wrong_target) if target window HWND does not match")
+    subparser.add_argument("--strict-window-bounds", dest="strict_window_bounds", action="store_true", default=None, help="Enforce point inside target window visible DWM rect")
+    subparser.add_argument("--no-strict-window-bounds", dest="strict_window_bounds", action="store_false", default=argparse.SUPPRESS, help="Disable strict window bounds check when expect_* is set")
+    subparser.add_argument("--ensure-en-layout", dest="ensure_en_layout", action="store_true", default=None, help="Temporarily switch to EN-US layout for chord hotkeys and restore")
+    subparser.add_argument("--no-ensure-en-layout", dest="ensure_en_layout", action="store_false", default=argparse.SUPPRESS, help="Disable temporary EN-US layout switch for hotkeys")
+    subparser.add_argument("--preserve-user-focus", action="store_true", help="Restore prior foreground window after mutating action completes")
 
 
 def apply_expect_target_fields(payload: dict, args) -> dict:
@@ -2020,6 +2029,14 @@ def apply_expect_target_fields(payload: dict, args) -> dict:
         payload["expect_pid"] = exp_pid
     if exp_hwnd > 0:
         payload["expect_hwnd"] = exp_hwnd
+    strict_b = getattr(args, "strict_window_bounds", None)
+    if strict_b is not None:
+        payload["strict_window_bounds"] = bool(strict_b)
+    ensure_en = getattr(args, "ensure_en_layout", None)
+    if ensure_en is not None:
+        payload["ensure_en_layout"] = bool(ensure_en)
+    if getattr(args, "preserve_user_focus", False):
+        payload["preserve_user_focus"] = True
     return payload
 
 
@@ -2027,6 +2044,7 @@ def add_window_selector_args(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument("--process", default="", help="Match exact window process name (case-insensitive, optional .exe)")
     subparser.add_argument("--title-regex", default="", help="Match window title with case-insensitive regex (200 ms timeout)")
     subparser.add_argument("--exclude-title", default="", help="Exclude windows whose title contains substring (case-insensitive)")
+    subparser.add_argument("--exclude-process", default="", help="Exclude comma-separated process names (case-insensitive, optional .exe)")
     subparser.add_argument("--hwnd", type=int, default=0, help="Match exact top-level window HWND")
 
 
@@ -2034,6 +2052,7 @@ def apply_window_selector_fields(payload: dict, args) -> bool:
     proc = str(getattr(args, "process", "") or "").strip()
     title_rx = str(getattr(args, "title_regex", "") or "").strip()
     excl = str(getattr(args, "exclude_title", "") or "").strip()
+    excl_proc = str(getattr(args, "exclude_process", "") or "").strip()
     hwnd = int(getattr(args, "hwnd", 0) or 0)
     if hwnd < 0:
         raise ValueError("hwnd must be >= 0")
@@ -2043,6 +2062,8 @@ def apply_window_selector_fields(payload: dict, args) -> bool:
         payload["title_regex"] = title_rx
     if excl:
         payload["exclude_title"] = excl
+    if excl_proc:
+        payload["exclude_process"] = excl_proc
     if hwnd > 0:
         payload["hwnd"] = hwnd
     return bool(proc or title_rx or hwnd > 0)
@@ -2099,12 +2120,15 @@ def execute_click_uia(
     cfg: dict,
     query: str,
     role: str = "",
+    pattern: str = "",
     right: bool = False,
     double: bool = False,
     middle: bool = False,
     expect_process: str = "",
     expect_pid: int = 0,
     expect_hwnd: int = 0,
+    strict_window_bounds=None,
+    preserve_user_focus: bool = False,
     wait_ms: int = 350,
     max_items: int = 80,
     depth: int = 8,
@@ -2129,6 +2153,14 @@ def execute_click_uia(
             "action": "click_uia",
             "error_code": "invalid_argument",
             "error": "click_uia query must not be empty",
+        }
+    clean_pattern = str(pattern or "").strip().lower()
+    if clean_pattern and clean_pattern not in ("invoke", "toggle", "expand", "select"):
+        return {
+            "ok": False,
+            "action": "click_uia",
+            "error_code": "invalid_argument",
+            "error": f"Invalid pattern: {clean_pattern!r} (expected invoke, toggle, expand, or select)",
         }
     if int(expect_pid or 0) < 0 or int(expect_hwnd or 0) < 0:
         return {
@@ -2173,8 +2205,14 @@ def execute_click_uia(
         "want_shot": bool(want_shot),
         "format": fmt,
     }
+    if clean_pattern:
+        payload["pattern"] = clean_pattern
     if middle:
         payload["middle"] = True
+    if strict_window_bounds is not None:
+        payload["strict_window_bounds"] = bool(strict_window_bounds)
+    if preserve_user_focus:
+        payload["preserve_user_focus"] = True
     if eff_human != "off":
         payload["human"] = eff_human
     if human_seed is not None:
@@ -2339,13 +2377,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_shot.add_argument("--annotate", action="store_true", help="Overlay high-contrast Set-of-Marks UIA badges [1..N] and return clickable element indices")
     p_shot.add_argument("--annotate-max", type=int, default=60, help="Max UIA elements to annotate (default 60)")
     p_shot.add_argument("--if-changed-from", default="", help="Skip encoding if frame_hash matches this previous 16-hex hash")
+    p_shot.add_argument("--redact-passwords", dest="redact_passwords", action="store_true", default=None, help="Mask IsPassword/ES_PASSWORD controls with solid black boxes")
+    p_shot.add_argument("--no-redact-passwords", dest="redact_passwords", action="store_false", default=argparse.SUPPRESS, help="Disable auto password masking on --annotate screenshots")
+    p_shot.add_argument("--diff-bbox", action="store_true", help="Return physical bounding box [x,y,w,h] of pixels changed vs previous frame")
 
     p_uia = sub.add_parser("uia", parents=[shared], help="Dump Windows UI Automation tree of foreground window")
     p_uia.add_argument("--max", type=int, default=60)
     p_uia.add_argument("--depth", type=int, default=8)
     p_uia.add_argument("--timeout-ms", type=int, default=2500, help="Wall-clock UIA walk budget in ms (200..10000)")
 
-    p_wait = sub.add_parser("wait-for", parents=[shared], help="Wait for window open/active/closed, UIA text, or frame change within bounded timeout")
+    p_wait = sub.add_parser("wait-for", parents=[shared], help="Wait for window open/active/closed, UIA text, frame change, or stable frames")
     p_wait.add_argument("--window-title", default="", help="Wait until any visible window title/process matches substring")
     p_wait.add_argument("--active-window", default="", help="Wait until foreground window title/process matches substring")
     p_wait.add_argument("--window-closed", default="", help="Wait until no visible window title/process matches substring")
@@ -2354,6 +2395,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait.add_argument("--role", default="", help="Optional UIA role filter when using --uia-text")
     p_wait.add_argument("--frame-change", action="store_true", help="Wait until screen luma frame_hash changes")
     p_wait.add_argument("--from-frame-hash", default="", help="Optional baseline frame_hash for --frame-change")
+    p_wait.add_argument("--stable-frames", type=int, default=0, help="Wait for N (2..20) consecutive identical frame_hash readings")
     p_wait.add_argument("--monitor", type=int, default=-1)
     p_wait.add_argument("--virtual-screen", action="store_true")
     p_wait.add_argument("--capture-active-window", action="store_true")
@@ -2383,9 +2425,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_post_shot_args(p_click)
     add_guard_args(p_click)
 
-    p_cuia = sub.add_parser("click-uia", parents=[shared], help="Find element by name/id in foreground UIA tree and click its center")
+    p_cuia = sub.add_parser("click-uia", parents=[shared], help="Find element by name/id in foreground UIA tree and invoke pattern or click its center")
     p_cuia.add_argument("query", help="Case-insensitive substring matching element name or AutomationId")
     p_cuia.add_argument("--role", default="", help="Optional UIA role filter (e.g. Button, Edit, MenuItem)")
+    p_cuia.add_argument("--pattern", choices=["invoke", "toggle", "expand", "select"], default="", help="Optional native CUIAutomation8 control pattern (falls back to coordinate click)")
     p_cuia.add_argument("--right", action="store_true")
     p_cuia.add_argument("--double", action="store_true")
     p_cuia.add_argument("--middle", action="store_true", help="Middle mouse button click")
@@ -2449,6 +2492,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_batch = sub.add_parser("batch", parents=[shared], help="Run JSON array of steps in a single round-trip with auto-timeout")
     p_batch.add_argument("steps_json")
+    p_batch.add_argument("--pace-ms", type=int, default=0, help="Optional pause in ms (0..5000) between consecutive steps (recommended 150 for React/DOM)")
     add_expect_target_args(p_batch)
     add_post_shot_args(p_batch)
     add_guard_args(p_batch)
@@ -2506,14 +2550,18 @@ def main(argv=None) -> int:
         except ValueError as exc:
             print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
             return 2
-        if not (args.window or has_win_sel) and args.exclude_title.strip():
-            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "--exclude-title requires --window, --process, --title-regex, or --hwnd"}, ensure_ascii=False))
+        if not (args.window or has_win_sel) and (args.exclude_title.strip() or args.exclude_process.strip()):
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "--exclude-title/--exclude-process requires --window, --process, --title-regex, or --hwnd"}, ensure_ascii=False))
             return 2
         if args.annotate:
             payload["annotate"] = True
             payload["annotate_max"] = args.annotate_max
         if args.if_changed_from:
             payload["if_changed_from"] = args.if_changed_from
+        if getattr(args, "redact_passwords", None) is not None:
+            payload["redact_passwords"] = bool(args.redact_passwords)
+        if getattr(args, "diff_bbox", False):
+            payload["diff_bbox"] = True
         if args.region:
             try:
                 payload["region"] = parse_rect_arg(args.region, "region")
@@ -2545,11 +2593,17 @@ def main(argv=None) -> int:
             payload["uia_text"] = args.uia_text
             if args.role:
                 payload["role"] = args.role
-        if args.frame_change:
-            payload["frame_change"] = True
+        if args.stable_frames:
+            if args.stable_frames < 2 or args.stable_frames > 20:
+                print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "--stable-frames must be between 2 and 20"}, ensure_ascii=False))
+                return 2
+            payload["stable_frames"] = args.stable_frames
+        if args.frame_change or args.stable_frames >= 2:
+            if args.frame_change:
+                payload["frame_change"] = True
+                if args.from_frame_hash:
+                    payload["from_frame_hash"] = args.from_frame_hash
             payload["monitor"] = args.monitor
-            if args.from_frame_hash:
-                payload["from_frame_hash"] = args.from_frame_hash
             if getattr(args, "max_width", 0) > 0:
                 payload["max_width"] = int(args.max_width)
             if args.virtual_screen:
@@ -2634,12 +2688,15 @@ def main(argv=None) -> int:
             cfg,
             query=args.query,
             role=args.role,
+            pattern=getattr(args, "pattern", ""),
             right=args.right,
             double=args.double,
             middle=args.middle,
             expect_process=args.expect_process,
             expect_pid=args.expect_pid,
             expect_hwnd=args.expect_hwnd,
+            strict_window_bounds=getattr(args, "strict_window_bounds", None),
+            preserve_user_focus=getattr(args, "preserve_user_focus", False),
             wait_ms=args.wait_ms,
             max_items=args.max,
             depth=args.depth,
@@ -2812,7 +2869,13 @@ def main(argv=None) -> int:
                 if isinstance(raw_ss, bool) or not isinstance(raw_ss, int):
                     print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": f"batch step {idx} invalid human_seed: {raw_ss!r}"}, ensure_ascii=False))
                     return 2
+        pace_ms = int(getattr(args, "pace_ms", 0) or 0)
+        if pace_ms < 0 or pace_ms > 5000:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "--pace-ms must be between 0 and 5000"}, ensure_ascii=False))
+            return 2
         payload = {"action": "batch", "steps": norm_steps}
+        if pace_ms > 0:
+            payload["pace_ms"] = pace_ms
         try:
             apply_expect_target_fields(payload, args)
         except ValueError as exc:
@@ -2821,7 +2884,7 @@ def main(argv=None) -> int:
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         eff_h = apply_human_fields(payload, cfg, args)
-        timeout = estimate_batch_timeout(norm_steps, human=eff_h)
+        timeout = estimate_batch_timeout(norm_steps, human=eff_h, pace_ms=pace_ms)
         shot_dest = args.shot
     elif args.cmd == "shutdown":
         payload = {"action": "shutdown"}

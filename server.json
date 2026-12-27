@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Apartman36/win-ssh-gui",
   "title": "win-ssh-gui",
-  "description": "85.5 KB C# Windows GUI bridge (local/SSH), 0 third-party pip deps, ~24 MB bridge RSS, CUIAutomation8",
-  "version": "4.0.0",
+  "description": "Zero-dep C# Windows GUI bridge (local/SSH), ~24 MB RSS, CUIAutomation8 patterns & realtime MCP",
+  "version": "5.0.0",
   "repository": {
     "url": "https://github.com/Apartman36/win-ssh-gui",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "win-ssh-gui",
-      "version": "4.0.0",
+      "version": "5.0.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

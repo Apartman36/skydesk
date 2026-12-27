@@ -15,8 +15,9 @@ from .handlers import (
     configure_runtime,
     dispatch_tool,
     get_active_tools,
+    get_server_instructions,
 )
-from .schemas import HUMAN_PROFILES, SERVER_INSTRUCTIONS, SUPPORTED_PROTOCOL_VERSIONS, VERSION
+from .schemas import HUMAN_PROFILES, SUPPORTED_PROTOCOL_VERSIONS, VERSION
 from .targets import _TARGETS_STATE, _is_targets_enabled, close_target_clients
 
 MAX_MCP_LINE_BYTES = 4 * 1024 * 1024
@@ -83,7 +84,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding WIN_SSH_GUI_LOCAL=1 or config")
     p.add_argument("--auto-init", dest="auto_init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call")
     p.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding WIN_SSH_GUI_AUTO_INIT=1 or config")
-    p.add_argument("--profile", choices=("full", "core"), default=None, help="Tool profile: 'full' (14 tools, default) or 'core' (7 main tools)")
+    p.add_argument("--profile", choices=("full", "core", "realtime"), default=None, help="Tool profile: 'full' (14 tools, default), 'core' (7 tools), or 'realtime' (6 tools, wait_ms=0, sticky ROI)")
+    p.add_argument("--region", default=None, help="Default sticky ROI capture rect 'x,y,width,height' (or WIN_SSH_GUI_REGION)")
+    p.add_argument("--if-changed-from", default=None, help="Default frame-diff gating: 'auto' (skip unchanged frames) or 16-hex hash (or WIN_SSH_GUI_IF_CHANGED_FROM)")
     p.add_argument("--recipes", action="store_true", default=None, help="Opt-in safe JSON recipe tool (win_gui_recipe; default off)")
     p.add_argument("--recipes-dir", default="", help="Directory for --recipes JSON files")
     p.add_argument("--targets", default=None, help="Opt-in JSON file mapping named Windows targets for multi-target routing (or WIN_SSH_GUI_TARGETS)")
@@ -122,6 +125,8 @@ def main(argv=None) -> None:
             disable_tools=args.disable_tools if args.disable_tools else None,
             require_active_console=args.require_active_console,
             human=args.human,
+            region=args.region,
+            if_changed_from=args.if_changed_from,
         )
     except (ValueError, OSError) as exc:
         sys.stderr.write(f"error: {exc}\n")
@@ -210,7 +215,7 @@ def main(argv=None) -> None:
                     "protocolVersion": proto,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "win-ssh-gui", "version": VERSION},
-                    "instructions": SERVER_INSTRUCTIONS,
+                    "instructions": get_server_instructions(),
                 }
                 reply({"jsonrpc": "2.0", "id": rid, "result": res})
             elif method == "ping":

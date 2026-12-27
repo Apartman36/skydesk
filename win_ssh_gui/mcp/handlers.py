@@ -13,12 +13,17 @@ from .coord_space import (
     _as_int,
     _as_str,
     _clear_shot_meta,
+    _get_last_frame_hash,
+    _get_sticky_region,
     _is_strict_int,
     _last_shot_was_active_window,
     _map_shot_point,
     _parse_coord_space,
     _parse_rect_param,
+    _parse_region_str,
     _record_shot_meta,
+    _set_last_frame_hash,
+    _set_sticky_region,
     _step_positive_int_for_csharp,
     _step_truthy_for_csharp,
 )
@@ -29,10 +34,14 @@ from .schemas import (
     HUMAN_PROFILES,
     KNOWN_TOOL_NAMES,
     READ_ONLY_TOOLS,
+    REALTIME_PROFILE_TOOLS,
     RECIPE_TOOL,
+    SERVER_INSTRUCTIONS,
+    SERVER_INSTRUCTIONS_REALTIME,
     STRUCTURED_OUTPUT_TOOLS,
     TARGETS_TOOL,
     TOOLS,
+    UIA_PATTERN_ENUM,
     _with_target_param,
 )
 from .targets import (
@@ -105,6 +114,8 @@ _RUNTIME_OPTS = {
     "disable_tools": None,
     "require_active_console": None,
     "human": None,
+    "region": None,
+    "if_changed_from": None,
 }
 
 _CONFIG_ENV_KEYS = (
@@ -198,14 +209,16 @@ def configure_runtime(
     recipes_dir: str = "",
     targets=None,
     human=None,
+    region=None,
+    if_changed_from=None,
 ) -> None:
     _RUNTIME_OPTS["local"] = bool(local) if local is not None else None
     _RUNTIME_OPTS["allow_v1_fallback"] = bool(allow_v1_fallback) if allow_v1_fallback is not None else None
     _RUNTIME_OPTS["auto_init"] = bool(auto_init) if auto_init is not None else None
     if profile is not None:
         prof = str(profile).strip().lower()
-        if prof not in ("full", "core"):
-            raise ValueError(f"Invalid profile: {profile!r} (expected 'full' or 'core')")
+        if prof not in ("full", "core", "realtime"):
+            raise ValueError(f"Invalid profile: {profile!r} (expected 'full', 'core', or 'realtime')")
         _RUNTIME_OPTS["profile"] = prof
     else:
         _RUNTIME_OPTS["profile"] = None
@@ -233,6 +246,26 @@ def configure_runtime(
         _RUNTIME_OPTS["human"] = h_val
     else:
         _RUNTIME_OPTS["human"] = None
+
+    if region is False or region == "":
+        _RUNTIME_OPTS["region"] = None
+    elif region is not None:
+        if isinstance(region, str):
+            _RUNTIME_OPTS["region"] = _parse_region_str(region, "region")
+        elif isinstance(region, (list, tuple)):
+            _RUNTIME_OPTS["region"] = _parse_rect_param(list(region), "region")
+        else:
+            raise ValueError("region must be 'x,y,width,height' or a 4-integer list")
+    else:
+        _RUNTIME_OPTS["region"] = None
+
+    if if_changed_from is False or if_changed_from == "":
+        _RUNTIME_OPTS["if_changed_from"] = None
+    elif if_changed_from is not None:
+        icf = str(if_changed_from).strip()
+        _RUNTIME_OPTS["if_changed_from"] = icf if icf else None
+    else:
+        _RUNTIME_OPTS["if_changed_from"] = None
 
     if targets is False or targets == "":
         eff_targets = ""
@@ -269,7 +302,94 @@ def configure_runtime(
 def _get_profile() -> str:
     prof_opt = _RUNTIME_OPTS.get("profile")
     raw = prof_opt if prof_opt is not None else os.environ.get("WIN_SSH_GUI_PROFILE", "")
-    return "core" if str(raw).strip().lower() == "core" else "full"
+    norm = str(raw).strip().lower()
+    if norm in ("core", "realtime"):
+        return norm
+    return "full"
+
+
+def _is_realtime() -> bool:
+    return _get_profile() == "realtime"
+
+
+def get_server_instructions() -> str:
+    return SERVER_INSTRUCTIONS_REALTIME if _is_realtime() else SERVER_INSTRUCTIONS
+
+
+def _default_wait_ms(normal_default: int) -> int:
+    return 0 if _is_realtime() else normal_default
+
+
+def _get_default_region():
+    reg = _RUNTIME_OPTS.get("region")
+    if isinstance(reg, list):
+        return list(reg)
+    env_reg = os.environ.get("WIN_SSH_GUI_REGION", "").strip()
+    if env_reg:
+        return _parse_region_str(env_reg, "WIN_SSH_GUI_REGION")
+    return None
+
+
+def _get_default_if_changed_from() -> str:
+    icf = _RUNTIME_OPTS.get("if_changed_from")
+    if icf:
+        return str(icf).strip()
+    return os.environ.get("WIN_SSH_GUI_IF_CHANGED_FROM", "").strip()
+
+
+def _frame_scope_key(payload: dict) -> str:
+    reg = payload.get("region") or payload.get("shot_region")
+    reg_s = ",".join(str(x) for x in reg) if isinstance(reg, list) else ""
+    return "|".join((
+        str(payload.get("monitor", -1)),
+        "1" if payload.get("virtual_screen") else "0",
+        "1" if (payload.get("active_window") or payload.get("shot_active_window")) else "0",
+        reg_s,
+        str(payload.get("window") or payload.get("process") or payload.get("hwnd") or ""),
+        str(payload.get("max_width") or payload.get("shot_max_width") or 0),
+    ))
+
+
+def _resolve_effective_region(a: dict, target: str = None, *, for_post_shot: bool = False):
+    if not for_post_shot and a.get("region") is not None:
+        parsed = _parse_rect_param(a["region"], "region")
+        if _is_realtime():
+            _set_sticky_region(parsed, target=target)
+        return parsed
+    if for_post_shot and a.get("shot_region") is not None:
+        return _parse_rect_param(a["shot_region"], "shot_region")
+    if not for_post_shot:
+        has_scope_override = (
+            _as_bool(a, "active_window", default=False)
+            or _as_bool(a, "virtual_screen", default=False)
+            or bool(_as_str(a, "window", default="").strip())
+            or bool(_as_str(a, "process", default="").strip())
+            or bool(_as_str(a, "title_regex", default="").strip())
+            or (_as_int(a, "hwnd", default=0) > 0)
+            or (a.get("monitor") is not None and _as_int(a, "monitor", default=-1) >= 0)
+        )
+        if has_scope_override:
+            if _is_realtime():
+                _set_sticky_region(None, target=target)
+            return None
+    sticky = _get_sticky_region(target=target) if _is_realtime() else None
+    if sticky is not None:
+        return sticky
+    return _get_default_region()
+
+
+def _apply_if_changed_gating(payload: dict, a: dict, target: str = None) -> str:
+    scope = _frame_scope_key(payload)
+    explicit = _as_str(a, "if_changed_from", default="").strip()
+    eff = explicit if explicit else _get_default_if_changed_from()
+    if eff:
+        if eff.lower() == "auto":
+            prev_hash = _get_last_frame_hash(target=target, scope=scope)
+            if prev_hash:
+                payload["if_changed_from"] = prev_hash
+        else:
+            payload["if_changed_from"] = eff
+    return scope
 
 
 def _is_recipes_enabled() -> bool:
@@ -318,9 +438,15 @@ def _is_tool_enabled(name: str) -> bool:
 
 def get_active_tools() -> list:
     prof = _get_profile()
+    if prof == "realtime":
+        allowed = REALTIME_PROFILE_TOOLS
+    elif prof == "core":
+        allowed = CORE_PROFILE_TOOLS
+    else:
+        allowed = None
     tools = [
         t for t in TOOLS
-        if _is_tool_enabled(t["name"]) and (prof != "core" or t["name"] in CORE_PROFILE_TOOLS)
+        if _is_tool_enabled(t["name"]) and (allowed is None or t["name"] in allowed)
     ]
     if _is_tool_enabled("win_gui_recipe"):
         tools.append(RECIPE_TOOL)
@@ -504,6 +630,9 @@ def _apply_guard_args(payload: dict, a: dict) -> dict:
         payload["expected_layout_hash"] = expected_str
     if req_active:
         payload["require_active_console"] = True
+    if "preserve_user_focus" in a and a["preserve_user_focus"] is not None:
+        if _as_bool(a, "preserve_user_focus", default=False):
+            payload["preserve_user_focus"] = True
     return payload
 
 
@@ -549,6 +678,10 @@ def _apply_target_guard_args(payload: dict, a: dict) -> dict:
         payload["expect_pid"] = exp_pid
     if exp_hwnd > 0:
         payload["expect_hwnd"] = exp_hwnd
+    if "strict_window_bounds" in a and a["strict_window_bounds"] is not None:
+        payload["strict_window_bounds"] = _as_bool(a, "strict_window_bounds")
+    if "ensure_en_layout" in a and a["ensure_en_layout"] is not None:
+        payload["ensure_en_layout"] = _as_bool(a, "ensure_en_layout")
     return payload
 
 
@@ -556,6 +689,7 @@ def _apply_window_selector_args(payload: dict, a: dict) -> tuple:
     proc = _as_str(a, "process", default="").strip()
     title_rx = _as_str(a, "title_regex", default="").strip()
     excl = _as_str(a, "exclude_title", default="").strip()
+    excl_proc = _as_str(a, "exclude_process", default="").strip()
     hwnd = _as_int(a, "hwnd", default=0)
     if hwnd < 0:
         raise ValueError("hwnd must be >= 0")
@@ -565,9 +699,11 @@ def _apply_window_selector_args(payload: dict, a: dict) -> tuple:
         payload["title_regex"] = title_rx
     if excl:
         payload["exclude_title"] = excl
+    if excl_proc:
+        payload["exclude_process"] = excl_proc
     if hwnd > 0:
         payload["hwnd"] = hwnd
-    return bool(proc or title_rx or hwnd > 0), bool(excl)
+    return bool(proc or title_rx or hwnd > 0), bool(excl or excl_proc)
 
 
 def _normalize_batch_step(step_copy: dict) -> dict:
@@ -649,9 +785,22 @@ def _resolve_batch_coord_space(steps: list, top_coord_space: str, target: str = 
                 step_copy["x"], step_copy["y"] = px, py
                 if lhash and not inferred_layout:
                     inferred_layout = lhash
+        if _is_realtime() and act_norm in ("click", "click_uia", "drag", "scroll", "type", "key") and "wait_ms" not in step_copy:
+            step_copy["wait_ms"] = 0
         if act_norm == "shot":
-            if _step_truthy_for_csharp(step_copy.get("annotate")) and "annotate_max" not in step_copy and _get_profile() == "core":
+            if _step_truthy_for_csharp(step_copy.get("annotate")) and "annotate_max" not in step_copy and _get_profile() in ("core", "realtime"):
                 step_copy["annotate_max"] = 40
+            if _is_realtime():
+                if "max_width" not in step_copy:
+                    step_copy["max_width"] = 960
+                if "quality" not in step_copy:
+                    step_copy["quality"] = 60
+                if "diff_bbox" not in step_copy:
+                    step_copy["diff_bbox"] = True
+                if "region" not in step_copy and not _step_shot_is_active_window(step_copy, act_norm):
+                    st_reg = _get_sticky_region(target=target) or _get_default_region()
+                    if st_reg is not None:
+                        step_copy["region"] = st_reg
             cur_active_win = _step_shot_is_active_window(step_copy, act_norm)
         elif _step_truthy_for_csharp(step_copy.get("want_shot")):
             if "shot_active_window" in step_copy and step_copy["shot_active_window"] is not None:
@@ -681,14 +830,28 @@ def _apply_post_shot_args(payload: dict, a: dict, target: str = None) -> dict:
         raise _ToolDisabledError("shot_annotate blocked because win_gui_uia is disabled by server policy")
     payload["want_shot"] = True
     payload["format"] = "png" if _as_bool(a, "shot_png", default=False) else "jpeg"
-    payload["quality"] = _as_int(a, "shot_quality", default=82)
-    shot_mw = _as_int(a, "shot_max_width", default=1280)
+    def_q = 60 if _is_realtime() else 82
+    def_mw = 960 if _is_realtime() else 1280
+    payload["quality"] = _as_int(a, "shot_quality", default=def_q)
+    shot_mw = _as_int(a, "shot_max_width", default=def_mw)
     if payload.get("action") == "wait_for":
         payload["shot_max_width"] = shot_mw
     else:
         payload["max_width"] = shot_mw
-    if _resolve_shot_active_window(a, target=target):
+    shot_act_win = _resolve_shot_active_window(a, target=target)
+    if shot_act_win:
         payload["shot_active_window"] = True
+    else:
+        post_reg = _resolve_effective_region(a, target=target, for_post_shot=True)
+        if post_reg is not None:
+            payload["shot_region"] = post_reg
+    if "diff_bbox" in a and a["diff_bbox"] is not None:
+        if _as_bool(a, "diff_bbox"):
+            payload["diff_bbox"] = True
+    elif _is_realtime():
+        payload["diff_bbox"] = True
+    if "redact_passwords" in a and a["redact_passwords"] is not None:
+        payload["redact_passwords"] = _as_bool(a, "redact_passwords")
     if shot_annotate:
         annot_max = _as_int(a, "annotate_max", default=_default_annotate_max())
         if annot_max < 1 or annot_max > 300:
@@ -738,11 +901,67 @@ def _compact_element(el):
     return out
 
 
+_DEDUP_LIST_ROLES = frozenset({"listitem", "dataitem"})
+
+
+def _deduplicate_list_items(elems: list) -> tuple:
+    """Collapse duplicate or repetitive ListItem/DataItem runs while preserving dict items."""
+    seen_keys = set()
+    filtered = []
+    omitted = 0
+    for el in elems:
+        if isinstance(el, dict) and str(el.get("role") or "").strip().lower() in _DEDUP_LIST_ROLES:
+            key = (
+                str(el.get("role") or "").strip().lower(),
+                str(el.get("name") or ""),
+                str(el.get("id") or ""),
+                str(el.get("value") or ""),
+            )
+            if key in seen_keys:
+                omitted += 1
+                continue
+            seen_keys.add(key)
+        filtered.append(el)
+
+    out = []
+    i = 0
+    n = len(filtered)
+    while i < n:
+        el = filtered[i]
+        role_s = str(el.get("role") or "").strip() if isinstance(el, dict) else ""
+        if role_s.lower() in _DEDUP_LIST_ROLES:
+            j = i + 1
+            while j < n and isinstance(filtered[j], dict) and str(filtered[j].get("role") or "").strip().lower() == role_s.lower():
+                j += 1
+            run_len = j - i
+            if run_len > 8:
+                hidden = run_len - 7
+                omitted += hidden
+                out.extend(filtered[i : i + 5])
+                out.append({
+                    "role": role_s,
+                    "name": f"... ({hidden} more {role_s} omitted)",
+                    "omitted_count": hidden,
+                })
+                out.extend(filtered[j - 2 : j])
+            else:
+                out.extend(filtered[i:j])
+            i = j
+        else:
+            out.append(el)
+            i += 1
+    return out, omitted
+
+
 def _compact_response_meta(meta: dict, ok: bool) -> None:
     act = str(meta.get("action") or "").strip().lower()
     elems = meta.get("elements")
     if isinstance(elems, list):
-        if _get_profile() == "core" and meta.get("annotated") is True and len(elems) > 40:
+        if act == "uia" and meta.get("diff") is not True and meta.get("annotated") is not True:
+            elems, dedup_omitted = _deduplicate_list_items(elems)
+            if dedup_omitted > 0:
+                meta["dedup_omitted"] = dedup_omitted
+        if _get_profile() in ("core", "realtime") and meta.get("annotated") is True and len(elems) > 40:
             non_text = [e for e in elems if not (isinstance(e, dict) and str(e.get("role") or "").lower() == "text")]
             text_only = [e for e in elems if isinstance(e, dict) and str(e.get("role") or "").lower() == "text"]
             elems = (non_text + text_only)[:40]
@@ -788,7 +1007,7 @@ def build_tool_call_result(tool_name: str, ok: bool, content: list) -> dict:
     return result
 
 
-def response_to_content(resp: dict, target: str = None, shot_active_window: bool = False) -> tuple:
+def response_to_content(resp: dict, target: str = None, shot_active_window: bool = False, frame_scope: str = "") -> tuple:
     ok = bool(resp.get("ok"))
     meta = dict(resp)
     if target is not None and "target" not in meta:
@@ -797,6 +1016,10 @@ def response_to_content(resp: dict, target: str = None, shot_active_window: bool
         _attach_error_hint(meta)
     _compact_response_meta(meta, ok)
     img = meta.pop("image", None)
+    if ok and frame_scope:
+        fh = meta.get("frame_hash") or (img.get("frame_hash") if isinstance(img, dict) else "")
+        if fh:
+            _set_last_frame_hash(str(fh), target=target, scope=frame_scope)
     blocks = []
     if isinstance(img, dict) and img.get("data_b64"):
         if ok:
@@ -891,6 +1114,14 @@ def _validate_batch_steps_policy(steps, *, max_steps: int = 100):
         if "human_seed" in st and st["human_seed"] is not None:
             if not _is_strict_int(st["human_seed"]):
                 raise ValueError(f"batch step {idx} invalid human_seed: {st['human_seed']!r}")
+        if act_norm == "click_uia" and "pattern" in st and st["pattern"] is not None:
+            raw_pat = st["pattern"]
+            if not isinstance(raw_pat, str) or (raw_pat.strip() and raw_pat.strip().lower() not in UIA_PATTERN_ENUM):
+                raise ValueError(f"batch step {idx} invalid pattern: {raw_pat!r}")
+        if act_norm == "wait_for" and "stable_frames" in st and st["stable_frames"] is not None:
+            raw_sf = st["stable_frames"]
+            if not _is_strict_int(raw_sf) or raw_sf < 2 or raw_sf > 20:
+                raise ValueError(f"batch step {idx} invalid stable_frames: {raw_sf!r} (expected 2..20)")
     return None
 
 
@@ -955,6 +1186,11 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
             cli = _get_cli_module()
             cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
             payload = {"action": "batch", "steps": resolved_steps}
+            rec_pace = _as_int(a, "pace_ms", default=0)
+            if rec_pace < 0 or rec_pace > 5000:
+                raise ValueError("pace_ms must be between 0 and 5000")
+            if rec_pace > 0:
+                payload["pace_ms"] = rec_pace
             _apply_target_guard_args(payload, batch_args)
             _apply_post_shot_args(payload, batch_args, target=target_name)
             _apply_guard_args(payload, batch_args)
@@ -971,7 +1207,7 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
                     "batch": payload,
                 }, target=target_name)
 
-            timeout = cli.estimate_batch_timeout(resolved_steps, human=eff_h)
+            timeout = cli.estimate_batch_timeout(resolved_steps, human=eff_h, pace_ms=rec_pace)
             target_client = _get_target_client(cli, target_name) if target_name is not None else None
             try:
                 resp = _send_to_target(
@@ -1103,19 +1339,22 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             target_client = _get_target_client(cli, target_name) if target_name is not None else None
             timeout = 20
             shot_active_win = False
+            frame_scope = ""
 
             if name == "win_gui_ping":
                 payload = {"action": "ping"}
             elif name == "win_gui_status":
                 payload = {"action": "status"}
             elif name == "win_gui_shot":
+                def_q = 60 if _is_realtime() else 82
+                def_mw = 960 if _is_realtime() else 1280
                 payload = {
                     "action": "shot",
                     "format": "png" if _as_bool(a, "png", default=False) else "jpeg",
-                    "quality": _as_int(a, "quality", default=82),
+                    "quality": _as_int(a, "quality", default=def_q),
                     "monitor": _as_int(a, "monitor", default=-1),
                     "virtual_screen": _as_bool(a, "virtual_screen", default=False),
-                    "max_width": _as_int(a, "max_width", default=1280),
+                    "max_width": _as_int(a, "max_width", default=def_mw),
                 }
                 if _as_bool(a, "active_window", default=False):
                     payload["active_window"] = True
@@ -1124,7 +1363,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                     payload["window"] = win_q
                 has_win_sel, has_excl = _apply_window_selector_args(payload, a)
                 if not (win_q or has_win_sel) and has_excl:
-                    raise ValueError("exclude_title requires window, process, title_regex, or hwnd")
+                    raise ValueError("exclude_title/exclude_process requires window, process, title_regex, or hwnd")
                 if _as_bool(a, "annotate", default=False):
                     if not _is_tool_enabled("win_gui_uia"):
                         raise _ToolDisabledError("win_gui_shot with annotate blocked because win_gui_uia is disabled by server policy")
@@ -1133,11 +1372,17 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                         raise ValueError("annotate_max must be between 1 and 300")
                     payload["annotate"] = True
                     payload["annotate_max"] = annot_max
-                if_changed = _as_str(a, "if_changed_from", default="").strip()
-                if if_changed:
-                    payload["if_changed_from"] = if_changed
-                if a.get("region") is not None:
-                    payload["region"] = _parse_rect_param(a["region"], "region")
+                if "redact_passwords" in a and a["redact_passwords"] is not None:
+                    payload["redact_passwords"] = _as_bool(a, "redact_passwords")
+                if "diff_bbox" in a and a["diff_bbox"] is not None:
+                    if _as_bool(a, "diff_bbox"):
+                        payload["diff_bbox"] = True
+                elif _is_realtime():
+                    payload["diff_bbox"] = True
+                eff_reg = _resolve_effective_region(a, target=target_name, for_post_shot=False)
+                if eff_reg is not None:
+                    payload["region"] = eff_reg
+                frame_scope = _apply_if_changed_gating(payload, a, target=target_name)
                 shot_active_win = bool(payload.get("active_window")) and not (win_q or has_win_sel) and ("region" not in payload)
             elif name == "win_gui_uia":
                 resp = _handle_uia_tool(
@@ -1161,9 +1406,15 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 wc = _as_str(a, "window_closed", default="").strip()
                 ut = _as_str(a, "uia_text", default="").strip()
                 fc = _as_bool(a, "frame_change", default=False)
+                sf = 0
+                if "stable_frames" in a and a["stable_frames"] is not None:
+                    sf = _as_int(a, "stable_frames")
+                    if sf < 2 or sf > 20:
+                        raise ValueError("stable_frames must be between 2 and 20")
+                    payload["stable_frames"] = sf
                 has_win_sel, _ = _apply_window_selector_args(payload, a)
-                if not (wt or aw or wc or has_win_sel or ut or fc):
-                    raise ValueError("wait_for requires at least one of window_title, active_window, window_closed, process, title_regex, hwnd, uia_text, or frame_change=true")
+                if not (wt or aw or wc or has_win_sel or ut or fc or sf >= 2):
+                    raise ValueError("wait_for requires at least one of window_title, active_window, window_closed, process, title_regex, hwnd, uia_text, frame_change=true, or stable_frames")
                 if wt:
                     payload["window_title"] = wt
                 if aw:
@@ -1177,12 +1428,13 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                     role_val = _as_str(a, "role", default="").strip()
                     if role_val:
                         payload["role"] = role_val
-                if fc:
-                    payload["frame_change"] = True
+                if fc or sf >= 2:
+                    if fc:
+                        payload["frame_change"] = True
+                        from_h = _as_str(a, "from_frame_hash", default="").strip()
+                        if from_h:
+                            payload["from_frame_hash"] = from_h
                     payload["monitor"] = _as_int(a, "monitor", default=-1)
-                    from_h = _as_str(a, "from_frame_hash", default="").strip()
-                    if from_h:
-                        payload["from_frame_hash"] = from_h
                     wait_mw = _as_int(a, "max_width", default=0)
                     if wait_mw > 0:
                         payload["max_width"] = wait_mw
@@ -1223,7 +1475,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 else:
                     uia_idx = 0
                 coord_space_val = _parse_coord_space(a)
-                wait_ms = _as_int(a, "wait_ms", default=350)
+                wait_ms = _as_int(a, "wait_ms", default=_default_wait_ms(350))
                 payload = {
                     "action": "click",
                     "right": _as_bool(a, "right", default=False),
@@ -1261,32 +1513,40 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                     raise _ToolDisabledError("win_gui_click_uia with want_shot blocked because win_gui_shot is disabled by server policy")
                 if want_shot and shot_annotate and not _is_tool_enabled("win_gui_uia"):
                     raise _ToolDisabledError("win_gui_click_uia with shot_annotate blocked because win_gui_uia is disabled by server policy")
-                cuia_wait = _as_int(a, "wait_ms", default=350)
+                cuia_wait = _as_int(a, "wait_ms", default=_default_wait_ms(350))
                 cuia_to = _as_int(a, "timeout_ms", default=2500)
                 exp_pid = _as_int(a, "expect_pid", default=0)
                 exp_hwnd = _as_int(a, "expect_hwnd", default=0)
                 if exp_pid < 0 or exp_hwnd < 0:
                     raise ValueError("expect_pid and expect_hwnd must be >= 0")
+                cuia_pattern = _as_str(a, "pattern", default="").strip().lower()
+                if cuia_pattern and cuia_pattern not in UIA_PATTERN_ENUM:
+                    raise ValueError(f"Invalid pattern: {cuia_pattern!r} (expected one of: {', '.join(UIA_PATTERN_ENUM)})")
+                cuia_strict_bounds = _as_bool(a, "strict_window_bounds") if ("strict_window_bounds" in a and a["strict_window_bounds"] is not None) else None
+                cuia_preserve_focus = _as_bool(a, "preserve_user_focus", default=False)
                 cuia_human = _resolve_human_arg(a, cfg)
                 cuia_seed = _as_int(a, "human_seed") if ("human_seed" in a and a["human_seed"] is not None) else None
                 cuia_shot_active = _resolve_shot_active_window(a, target=target_name) if want_shot else _as_bool(a, "shot_active_window", default=False)
                 cuia_kw = dict(
                     query=_as_str(a, "query", required=True),
                     role=_as_str(a, "role", default=""),
+                    pattern=cuia_pattern,
                     right=_as_bool(a, "right", default=False),
                     double=_as_bool(a, "double", default=False),
                     middle=_as_bool(a, "middle", default=False),
                     expect_process=_as_str(a, "expect_process", default=""),
                     expect_pid=exp_pid,
                     expect_hwnd=exp_hwnd,
+                    strict_window_bounds=cuia_strict_bounds,
+                    preserve_user_focus=cuia_preserve_focus,
                     wait_ms=cuia_wait,
                     max_items=_as_int(a, "max", default=80),
                     depth=_as_int(a, "depth", default=8),
                     timeout_ms=cuia_to,
                     want_shot=want_shot,
                     fmt="png" if _as_bool(a, "shot_png", default=False) else "jpeg",
-                    quality=_as_int(a, "shot_quality", default=82),
-                    max_width=_as_int(a, "shot_max_width", default=1280) if want_shot else 0,
+                    quality=_as_int(a, "shot_quality", default=60 if _is_realtime() else 82),
+                    max_width=_as_int(a, "shot_max_width", default=960 if _is_realtime() else 1280) if want_shot else 0,
                     shot_active_window=cuia_shot_active,
                     shot_annotate=shot_annotate,
                     expected_layout_hash=expected_str,
@@ -1317,7 +1577,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 coord_space_val = _parse_coord_space(a)
                 steps = _as_int(a, "steps", default=12)
                 step_ms = _as_int(a, "step_ms", default=15)
-                wait_ms = _as_int(a, "wait_ms", default=250)
+                wait_ms = _as_int(a, "wait_ms", default=_default_wait_ms(250))
                 x1 = _as_int(a, "x1", required=True)
                 y1 = _as_int(a, "y1", required=True)
                 x2 = _as_int(a, "x2", required=True)
@@ -1349,7 +1609,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 timeout = cli.calc_action_timeout(wait_ms, extra_ms=drag_ms, human=eff_h, action="drag")
             elif name == "win_gui_scroll":
                 coord_space_val = _parse_coord_space(a)
-                wait_ms = _as_int(a, "wait_ms", default=300)
+                wait_ms = _as_int(a, "wait_ms", default=_default_wait_ms(300))
                 delta_x = _as_int(a, "delta_x", default=0)
                 default_dy = 0 if (a.get("delta") is None and delta_x != 0) else -600
                 delta = _as_int(a, "delta", default=default_dy)
@@ -1377,7 +1637,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 timeout = cli.calc_action_timeout(wait_ms, human=eff_h, action="scroll", delta=delta, delta_x=delta_x)
             elif name == "win_gui_type":
                 txt = _as_str(a, "text", required=True)
-                wait_ms = _as_int(a, "wait_ms", default=150)
+                wait_ms = _as_int(a, "wait_ms", default=_default_wait_ms(150))
                 paste = _as_bool(a, "paste", default=False)
                 paste_delay = _as_int(a, "paste_delay_ms", default=150)
                 payload = {"action": "type", "text": txt, "wait_ms": wait_ms}
@@ -1436,7 +1696,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                         press_enter=bool(payload.get("press_enter")),
                     )
             elif name == "win_gui_key":
-                wait_ms = _as_int(a, "wait_ms", default=200)
+                wait_ms = _as_int(a, "wait_ms", default=_default_wait_ms(200))
                 payload = {"action": "key", "combo": _as_str(a, "combo", required=True), "wait_ms": wait_ms}
                 _apply_target_guard_args(payload, a)
                 _apply_post_shot_args(payload, a, target=target_name)
@@ -1456,9 +1716,14 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 policy_err = _validate_batch_steps_policy(steps, max_steps=100)
                 if policy_err is not None:
                     return policy_err
+                pace_ms = _as_int(a, "pace_ms", default=0)
+                if pace_ms < 0 or pace_ms > 5000:
+                    raise ValueError("pace_ms must be between 0 and 5000")
                 top_cs = _parse_coord_space(a)
                 resolved_steps, shot_layout = _resolve_batch_coord_space(steps, top_cs, target=target_name)
                 payload = {"action": "batch", "steps": resolved_steps}
+                if pace_ms > 0:
+                    payload["pace_ms"] = pace_ms
                 _apply_target_guard_args(payload, a)
                 _apply_post_shot_args(payload, a, target=target_name)
                 _apply_guard_args(payload, a)
@@ -1466,7 +1731,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 shot_active_win = _batch_result_shot_active_window(resolved_steps, payload)
                 if shot_layout and "expected_layout_hash" not in payload:
                     payload["expected_layout_hash"] = shot_layout
-                timeout = cli.estimate_batch_timeout(resolved_steps, human=eff_h)
+                timeout = cli.estimate_batch_timeout(resolved_steps, human=eff_h, pace_ms=pace_ms)
             else:
                 return _error_block("invalid_argument", f"Unknown tool: {name}")
 
@@ -1490,7 +1755,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                         target_name,
                         clear_diff=(payload.get("action") == "shutdown"),
                     )
-            return response_to_content(resp, target=target_name, shot_active_window=shot_active_win)
+            return response_to_content(resp, target=target_name, shot_active_window=shot_active_win, frame_scope=frame_scope)
     except _ToolDisabledError as exc:
         return _error_block("tool_disabled", str(exc))
     except _UnknownTargetError as exc:
