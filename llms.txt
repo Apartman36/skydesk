@@ -1,12 +1,14 @@
 # win-ssh-gui
 
-> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v4.0.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <88 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
+> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14/7/6-tool MCP server, v5.0.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single 107.0 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
 
 ## Quickstart
 
 - Local Windows / Windows VM (1-command zero-SSH MCP):
   - `uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init`
-  - Lean 7-tool profile (~1.96K tokens): `uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --profile core`
+  - Lean 7-tool profile (~2.07K tokens): `uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --profile core`
+  - Realtime 6-tool profile (~1.8K tokens, `wait_ms=0`, sticky ROI): `uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --profile realtime --region 0,0,1280,720 --if-changed-from auto`
+  - Antigravity CLI config path: `~/.gemini/config/mcp_config.json` (`%USERPROFILE%\.gemini\config\mcp_config.json` on Windows)
   - Manual CLI setup: `uvx win-ssh-gui init --local` and `uvx win-ssh-gui mcp-config --local --client claude`
 - Remote Linux/macOS host over SSH:
   - Configure `~/.config/win-ssh-gui/config.json`, then run `uvx win-ssh-gui init`.
@@ -22,10 +24,11 @@
 
 ## MCP Tools & Profiles
 
-- `--profile full` (default, 14 tools, `15,299` chars / ~3.8K tokens):
+- `--profile full` (default, 14 tools, `16,031` chars / ~4.0K tokens):
   - Read-only (5): `win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`
   - Mutating (9): `win_gui_focus`, `win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_clipboard`, `win_gui_batch`
-- `--profile core` (7 tools, `7,840` chars / ~1.96K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain available as `win_gui_batch` steps; `win_gui_shot(annotate=true)` defaults `annotate_max=40` with interactive role priority and compact JSON).
+- `--profile core` (7 tools, `8,283` chars / ~2.07K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`.
+- `--profile realtime` (6 tools, `7,260` chars / ~1.8K tokens): `win_gui_shot`, `win_gui_focus`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_batch` (`wait_ms=0`, sticky `--region` ROI, `--if-changed-from auto`, `diff_bbox=true`).
 - `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir`): opt-in safe parameterized JSON recipe tool (`win_gui_recipe`: `list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict path/symlink confinement, automatic `expect_process` forwarding); off by default for 0 token overhead.
 - `--targets <json-file>` (`WIN_SSH_GUI_TARGETS`): opt-in multi-target routing exposing `win_gui_targets` and an optional `target` enum parameter on GUI tools with parallel per-target dispatch, isolated per-target `PersistentClient` streams, `coord_space="shot"` caches, and UIA snapshot caches; off by default for 0 token overhead.
 - `win_gui_uia`: supports opt-in `cache_ttl_ms` (ping-validated LRU cache, auto-invalidated on mutations) and `diff_only=true` (compact added/removed/updated UIA diff).
@@ -58,7 +61,7 @@
 
 ## Key Source Files
 
-- `windows/*.cs`: Modular 6-file C# 5 listener (`Program.cs`, `ProtocolAuth.cs`, `WindowManager.cs`, `CaptureAndSoM.cs`, `InputSend.cs`, `UiaTree.cs`; 85.5 KB `.exe`, zero WPF refs, native COM `CUIAutomation8`, 32bpp `CreateDIBSection`, `PrintWindow`, `GetGUIThreadInfo`, `SendInput`, user kill-switch)
+- `windows/*.cs`: Modular 7-file C# 5 listener (`Program.cs`, `ProtocolAuth.cs`, `WindowManager.cs`, `CaptureAndSoM.cs`, `HumanInput.cs`, `InputSend.cs`, `UiaTree.cs`; 107.0 KB / `109,568` B `.exe`, zero WPF refs, native COM `CUIAutomation8` control patterns, 32bpp `CreateDIBSection`, `PrintWindow`, `blank_frame`, `diff_bbox`, `redact_passwords`, `ensure_en_layout`, `strict_window_bounds`, `SendInput`, hardware + mouse kill-switch)
 - `cli/win-ssh-gui`: Zero-dependency Python 3 CLI and persistent keep-alive client
 - `win_ssh_gui/mcp/*.py` (shim `mcp/win_ssh_gui_mcp.py`): Modular zero-dependency stdio JSON-RPC 2.0 MCP server (14 tools / `--profile core` 7 tools, concurrent per-target dispatch, opt-in UIA cache/diff, opt-in `--recipes`, opt-in `--targets`, `--auto-init`, MCP `2025-11-25`)
 - `win_ssh_gui/recipes.py`: Opt-in safe JSON recipe storage & compiler (`--recipes`, zero external deps)

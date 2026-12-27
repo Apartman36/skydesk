@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Apartman36/win-ssh-gui/badge)](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
 
-Control one or many Windows 10/11 desktops in parallel (locally or over SSH) from a single MCP server. Single 85.5 KB C# bridge compiled from 6 modular `windows/*.cs` files with built-in Windows .NET 4.x `csc.exe`, zero third-party pip dependencies (requires Python 3.9+), ~24 MB bridge RSS (~55-57 MB with Python MCP), physical mouse kill-switch, and zero telemetry.
+Control one or many Windows 10/11 desktops in parallel (locally or over SSH) from a single MCP server. Single 107.0 KB C# bridge compiled from 7 modular `windows/*.cs` files with built-in Windows .NET 4.x `csc.exe`, zero third-party pip dependencies (requires Python 3.9+), ~24 MB bridge RSS (~55-57 MB with Python MCP), hardware + mouse kill-switch, and zero telemetry.
 
 ![Live Windows 11 demo: win-ssh-gui clicking, typing, dragging, scrolling, and annotating Set-of-Marks](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/demo-live-v3.gif)
 
@@ -56,16 +56,16 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS Agent (SSH mode)
                              |
                              v
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited)
-                - 85.5 KB windowless C# .exe (csc.exe /warn:4 /warnaserror, 0 WPF deps)
-                - PER_MONITOR_AWARE_V2 + CUIAutomation8 + 32bpp DIB/PrintWindow + SendInput
-                - Physical mouse kill-switch (>40 px -> fail-closed user_interrupted)
+                - 107.0 KB windowless C# .exe (csc.exe /warn:4 /warnaserror, 0 WPF deps)
+                - PER_MONITOR_AWARE_V2 + CUIAutomation8 patterns + 32bpp DIB/PrintWindow + SendInput
+                - Hardware (Ctrl+Alt+Pause) + mouse (>40 px) kill-switch -> fail-closed user_interrupted
 ```
 
-- **Auditable modular C# bridge:** 6 focused C# 5 source files (`windows/*.cs`) compile locally via built-in `.NET Framework 4.x csc.exe` (`/warn:4 /warnaserror /optimize`, x64/x86/ARM64, no WPF, no NuGet, no downloaded binaries) into a single `85.5 KB` `.exe`.
+- **Auditable modular C# bridge:** 7 focused C# 5 source files (`windows/*.cs`) compile locally via built-in `.NET Framework 4.x csc.exe` (`/warn:4 /warnaserror /optimize`, x64/x86/ARM64, no WPF, no NuGet, no downloaded binaries) into a single `107.0 KB` (`109,568` B) `.exe`.
 - **Local TCP & Remote SSH transports:** `--local` connects over persistent `TCP_NODELAY` loopback (`0.59 ms` p50 ping); SSH mode tunnels `ssh -W 127.0.0.1:18799` across OpenSSH Session 0 Isolation behind NAT/reverse-SSH.
-- **Compact MCP schema, parallel dispatch & profiles:** 14 tools in `15,299` chars (~3.8K tokens), or `--profile core` for 7 essential tools in `7,840` chars (~1.96K tokens). Supports bounded concurrent per-target dispatch (distinct `--targets` run in parallel while each target serializes), `coord_space="shot"` for scaled screenshot coordinates, sticky `active_window` inheritance on `want_shot`, opt-in `win_gui_uia` snapshot caching (`cache_ttl_ms`) and structural diffs (`diff_only`), compact Set-of-Marks JSON (`annotate_max=40`, interactive roles prioritized), and opt-in `--recipes`.
-- **Native capture & `CUIAutomation8`:** 32bpp `CreateDIBSection` + `StretchBlt(HALFTONE)` (`+0` GDI/USER/Handle/Thread leaks over 50-op stress burst), `PrintWindow` occluded capture without focus steal, full-frame BGR `frame_hash` (`--if-changed-from`), 500 ms COM timeouts, Chromium/Edge/Electron lazy AXTree warm-up, `IsPassword` redaction, and `GetGUIThreadInfo` caret/menu state.
-- **Input, waits & guardrails:** physical mouse kill-switch (`>40 px` aborts `batch`/`drag` with `user_interrupted`), `SetWinEventHook` event-driven `wait_for`, structured selectors (`process`, `title_regex`, `exclude_title`, `hwnd`), adaptive `SendInput` (burst on Win32, paced on WinUI3), clipboard `--paste` without `Win+V`/Cloud history, `IsHungAppWindow` (`target_hung`), `expect_process`/`expect_pid`/`expect_hwnd`, `clipboard_private` refusal, and `--read-only` / `--disable-tools` / `--require-active-console`.
+- **Compact MCP schema, parallel dispatch & profiles:** 14 tools in `16,031` chars (~4.0K tokens), `--profile core` for 7 essential tools in `8,283` chars (~2.07K tokens), or `--profile realtime` for 6 low-latency tools in `7,260` chars (~1.8K tokens, `wait_ms=0`, sticky `--region` ROI, `--if-changed-from auto`, `diff_bbox=true`). Supports bounded concurrent per-target dispatch, `coord_space="shot"`, sticky `active_window` inheritance on `want_shot`, opt-in `win_gui_uia` snapshot caching (`cache_ttl_ms`), structural diffs (`diff_only`), repetitive `ListItem`/`DataItem` deduplication, compact Set-of-Marks JSON, and opt-in `--recipes`.
+- **Native capture & `CUIAutomation8`:** 32bpp `CreateDIBSection` + `StretchBlt(HALFTONE)` (`+0` GDI/USER/Handle/Thread leaks over 50-op stress burst), `PrintWindow` occluded capture with `<0.02 ms` `blank_frame` detection, `diff_bbox` changed-region bounds, `redact_passwords` masking, full-frame BGR `frame_hash` (`--if-changed-from`), native COM control patterns (`invoke`/`toggle`/`expand`/`select`) with click fallback, Chromium/Edge/Electron lazy AXTree warm-up, `IsPassword` redaction, and `GetGUIThreadInfo` caret/menu state.
+- **Input, waits & guardrails:** unified hardware (`Ctrl+Alt+Pause`) + physical mouse (`>40 px`) kill-switch, automatic EN-US layout switching (`ensure_en_layout`) for chord hotkeys on non-Latin layouts, `SetWinEventHook` event-driven `wait_for` with `stable_frames`, structured selectors (`process`, `title_regex`, `exclude_title`, `exclude_process`, `hwnd`), `strict_window_bounds`, `batch(pace_ms=150)` for React/DOM apps, optional `preserve_user_focus`, opt-in biomechanical pacing (`--human`, default `off`; see [`docs/HUMAN_INPUT.md`](docs/HUMAN_INPUT.md)), adaptive `SendInput`, clipboard `--paste` without `Win+V`/Cloud history, `IsHungAppWindow` (`target_hung`), `expect_process`/`expect_pid`/`expect_hwnd`, `clipboard_private` refusal, and `--read-only` / `--disable-tools` / `--require-active-console`.
 - **Auth & secret hygiene:** binds strictly to `127.0.0.1` (`ExclusiveAddressUse`) with a 192-bit CSPRNG token (owner+SYSTEM NTFS ACL, symlink/junction refusal), v2 mutual HMAC-SHA256 by default, UUID4 `req_id` replay deduplication, and `--text-file <path|->` to keep secrets out of `argv`.
 
 ## Quick Start
@@ -84,7 +84,7 @@ claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --a
 ```powershell
 codex mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init
 ```
-- **Antigravity CLI (`%USERPROFILE%\.gemini\config\mcp_config.json`) / Cursor (`%USERPROFILE%\.cursor\mcp.json`):**
+- **Antigravity CLI (`~/.gemini/config/mcp_config.json` on Linux/macOS or `%USERPROFILE%\.gemini\config\mcp_config.json` on Windows) / Cursor (`%USERPROFILE%\.cursor\mcp.json`):**
 ```json
 {
   "mcpServers": {
@@ -95,7 +95,7 @@ codex mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --au
   }
 }
 ```
-Add `"--profile", "core"` for the 7-tool ~1.96K token profile, `"--recipes"` for opt-in `win_gui_recipe`, or policy flags (`--read-only`, `--disable-tools win_gui_clipboard`, `--require-active-console`).
+Add `"--profile", "core"` for the 7-tool ~2.07K token profile, `"--profile", "realtime", "--region", "x,y,w,h", "--if-changed-from", "auto"` for the 6-tool ~1.8K token realtime loop (`wait_ms=0`), `"--recipes"` for opt-in `win_gui_recipe`, or policy flags (`--read-only`, `--disable-tools win_gui_clipboard`, `--require-active-console`).
 
 Optional manual setup and diagnostics:
 ```powershell
@@ -226,7 +226,7 @@ uvx mcp-ctx compare -- "uvx --from win-ssh-gui win-ssh-gui-mcp --local --profile
 
 ## Community Extensions
 
-`win-ssh-gui` core stays scoped as a minimal OS bridge (`<100 KB` binary, 0 pip deps, `<= 14` MCP tools; see [`CONTRIBUTING.md`](CONTRIBUTING.md)). Higher-level tools layer on top as separate packages or skills:
+`win-ssh-gui` core stays scoped as a minimal OS bridge (`<125 KB` binary, 0 pip deps, `<= 14` MCP tools; see [`CONTRIBUTING.md`](CONTRIBUTING.md)). Higher-level tools layer on top as separate packages or skills:
 
 - **Agent Skill:** [`SKILL.md`](SKILL.md) (Claude Code, Cursor, Codex, OpenClaw, Antigravity)
 - **OCR / VLM Grounding:** pair `win_gui_shot` / `win_gui_uia` with local OCR or grounding servers
@@ -238,7 +238,7 @@ uvx mcp-ctx compare -- "uvx --from win-ssh-gui win-ssh-gui-mcp --local --profile
 - **OpenSSF Scorecard:** 8.1/10 (12 checks at 10/10) via [Scorecard Viewer](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
 - **Release provenance:** keyless Sigstore + SLSA v1.0 attestations on GitHub Releases
 - **Continuous fuzzing:** ClusterFuzzLite + Atheris (10/10)
-- **Test suite:** 183 unit tests + 63/63 live Windows `--local` E2E state-oracle checks
+- **Test suite:** 192 unit tests + 63/63 live Windows `--local` E2E state-oracle checks
 - **MCP listings:** [Official MCP Registry (`io.github.Apartman36/win-ssh-gui`)](https://registry.modelcontextprotocol.io) | [Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui) | [TensorBlock MCP Index](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
 
 Full threat model, NTFS ACLs, v2-only HMAC, and UIPI/UAC boundaries: [`docs/SECURITY.md`](docs/SECURITY.md).

@@ -1,4 +1,4 @@
-"""Static audit of modular windows/*.cs for v4.0.0 features, packaging & C# 5 compatibility."""
+"""Static audit of modular windows/*.cs for v5.0.0 features, packaging & C# 5 compatibility."""
 import json
 import os
 import py_compile
@@ -58,18 +58,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_schemas = (REPO_ROOT / "win_ssh_gui" / "mcp" / "schemas.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "4.0.0"', pyproject)
-        self.assertIn('__version__ = "4.0.0"', pkg_init)
-        self.assertIn('VERSION = "4.0.0"', cli_src)
-        self.assertIn('VERSION = "4.0.0"', mcp_schemas)
-        self.assertIn('private const string VERSION = "4.0.0";', self.src)
+        self.assertIn('version = "5.0.0"', pyproject)
+        self.assertIn('__version__ = "5.0.0"', pkg_init)
+        self.assertIn('VERSION = "5.0.0"', cli_src)
+        self.assertIn('VERSION = "5.0.0"', mcp_schemas)
+        self.assertIn('private const string VERSION = "5.0.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/*.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "4.0.0";',
+            'private const string VERSION = "5.0.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -550,7 +550,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
         self.assertEqual(srv["name"], "io.github.Apartman36/win-ssh-gui")
         self.assertEqual(srv["title"], "win-ssh-gui")
-        self.assertEqual(srv["version"], "4.0.0")
+        self.assertEqual(srv["version"], "5.0.0")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
         self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/win-ssh-gui", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
@@ -559,7 +559,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
         self.assertEqual(pkg["identifier"], "win-ssh-gui")
-        self.assertEqual(pkg["version"], "4.0.0")
+        self.assertEqual(pkg["version"], "5.0.0")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 
@@ -949,6 +949,68 @@ class TestCSharpV20Audit(unittest.TestCase):
             self.assertIn(tok, doc_txt)
         for forbidden in ("anti-detect", "bypass detection", "stealth mode", "evade bot"):
             self.assertNotIn(forbidden, doc_txt.lower())
+
+    def test_v500_human_polish_gleb_features_and_realtime_invariants(self):
+        human_src = (REPO_ROOT / "windows" / "HumanInput.cs").read_text(encoding="utf-8")
+        input_src = (REPO_ROOT / "windows" / "InputSend.cs").read_text(encoding="utf-8")
+        cap_src = (REPO_ROOT / "windows" / "CaptureAndSoM.cs").read_text(encoding="utf-8")
+        uia_src = (REPO_ROOT / "windows" / "UiaTree.cs").read_text(encoding="utf-8")
+        win_src = (REPO_ROOT / "windows" / "WindowManager.cs").read_text(encoding="utf-8")
+        prog_src = (REPO_ROOT / "windows" / "Program.cs").read_text(encoding="utf-8")
+
+        # 1. Human-biomech polish: cum > 0 guard, dual-4K soft retries, ~30-42% peak doc
+        self.assertIn("if (cum > 0.0)", human_src)
+        self.assertIn("moveDist >= 2600.0", human_src)
+        self.assertIn("Win32.CheckHardwareKillSwitch();", human_src)
+        human_doc = (REPO_ROOT / "docs" / "HUMAN_INPUT.md").read_text(encoding="utf-8")
+        self.assertIn("30", human_doc)
+        self.assertNotIn("~35–42%", human_doc)
+
+        # 2. Gleb features: blank_frame, diff_bbox, redact_passwords, shot_region
+        for tok in ("IsBlankFrame(", '"blank_frame"', "ComputeDiffBbox(", '"diff_bbox"', '"diff_changed_ratio"',
+                    "CollectFastWin32PasswordRects(", "RedactPasswordRectsOnBitmap(", '"redacted_passwords"', '"shot_region"'):
+            self.assertIn(tok, cap_src)
+        self.assertIn("_prevFrameBuf = null;", prog_src)
+
+        # 3. ensure_en_layout + hardware kill-switch (Ctrl+Alt+Pause) + SleepInterruptible
+        for tok in ("CheckHardwareKillSwitch()", "GetAsyncKeyState(0x13)", "SleepInterruptible(",
+                    "IsChordHotkey(", "PushEnLayout(", "PopEnLayout(", "GetKeyboardLayoutList", '"00000409"'):
+            self.assertIn(tok, input_src)
+        self.assertIn("SendKeyWithLayout(", prog_src)
+        self.assertIn("finally { Win32.PopEnLayout(fg, origHkl); }", prog_src)
+
+        # 4. Native CUIAutomation8 control patterns + stable_frames + password rects
+        for tok in (
+            "GetCurrentPattern(int pid,",
+            "IUIAutomationInvokePattern", "fb377fbe-8ea6-46d5-9c73-6499642d3059",
+            "IUIAutomationTogglePattern", "94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70",
+            "IUIAutomationExpandCollapsePattern", "619be086-1f4e-4ee4-bafa-210128738730",
+            "IUIAutomationSelectionItemPattern", "a8efa66a-0fda-421a-9194-38021f3578ea",
+            "TryExecuteElementPattern(", '"stable_frames"', "PwdRects",
+        ):
+            self.assertIn(tok, uia_src)
+
+        # 5. strict_window_bounds + exclude_process + smart focus ranking
+        for tok in ("ExclProc", '"exclude_process"', "SelectBestWindowCandidate(", "CheckWindowBoundsForPoint(",
+                    '"strict_window_bounds"', '"out_of_bounds"', '"window_rect"'):
+            self.assertIn(tok, win_src)
+
+        # 6. Program.cs: pace_ms, preserve_user_focus, pattern_used/fallback, kill-switch on step 0
+        for tok in ('"pace_ms"', '"preserve_user_focus"', '"focus_restored"', '"pattern_used"', '"pattern_fallback"',
+                    "Win32.CheckHardwareKillSwitch();", "Win32.SleepInterruptible(paceMs);"):
+            self.assertIn(tok, prog_src)
+
+        # 7. CI binary cap updated to 125000 with /warn:4 /warnaserror /optimize preserved
+        ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("/warn:4 /warnaserror /optimize", ci_src)
+        self.assertIn("125000", ci_src)
+        self.assertIn("--profile\", \"realtime\"", ci_src)
+
+        # 8. Docs use .gemini/config/mcp_config.json (never wrong antigravity-cli path)
+        for doc_rel in ("README.md", "SKILL.md", "CHANGELOG.md", "cli/win-ssh-gui"):
+            txt = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
+            self.assertNotIn("antigravity-cli/mcp_config.json", txt)
+            self.assertNotIn("antigravity-cli\\mcp_config.json", txt)
 
 
 if __name__ == "__main__":

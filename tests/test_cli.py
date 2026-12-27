@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v4.0.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, batch key alias & zero-WPF modular build)."""
+"""Unit tests for cli/win-ssh-gui (v5.0.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, UIA patterns, stable_frames, batch pace & zero-WPF modular build)."""
 import base64
 import hashlib
 import hmac
@@ -137,7 +137,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "4.0.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "5.0.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -174,7 +174,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "4.0.0",
+                        "version": "5.0.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -207,14 +207,14 @@ class TestCliV20(unittest.TestCase):
         self.cli.close_persistent_connection()
 
     def test_version_is_3_1_0(self):
-        self.assertEqual(self.cli.VERSION, "4.0.0")
+        self.assertEqual(self.cli.VERSION, "5.0.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("4.0.0", p.stdout)
+        self.assertIn("5.0.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -508,7 +508,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "4.0.0"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "5.0.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
@@ -1652,6 +1652,83 @@ class TestCliV20(unittest.TestCase):
                 r_bad = self.cli.execute_click_uia(cfg_ok, "Save", human="natural", human_seed=bad_seed)
                 self.assertFalse(r_bad["ok"])
                 self.assertEqual(r_bad["error_code"], "invalid_argument")
+
+    def test_v500_cli_flags_and_batch_pace_timeout(self):
+        # 1. shot: --redact-passwords, --diff-bbox, --exclude-process
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = Path(tmpdir) / "s.jpg"
+            rc, sent, _ = self._run_cli_with_mock([
+                "shot", "-o", str(out_file), "--window", "Gartic.io",
+                "--exclude-process", "Telegram", "--redact-passwords", "--diff-bbox",
+            ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(sent[0]["exclude_process"], "Telegram")
+            self.assertIs(sent[0]["redact_passwords"], True)
+            self.assertIs(sent[0]["diff_bbox"], True)
+
+            # --exclude-process alone without selector fails with rc=2
+            rc_bad, sent_bad, out_bad = self._run_cli_with_mock([
+                "shot", "-o", str(out_file), "--exclude-process", "Telegram",
+            ])
+            self.assertEqual(rc_bad, 2)
+            self.assertEqual(sent_bad, [])
+            self.assertEqual(out_bad["error_code"], "invalid_argument")
+
+        # 2. focus: --process + --exclude-process
+        rc_f, sent_f, _ = self._run_cli_with_mock(["focus", "Gartic.io", "--process", "chrome", "--exclude-process", "Telegram"])
+        self.assertEqual(rc_f, 0)
+        self.assertEqual(sent_f[0]["query"], "Gartic.io")
+        self.assertEqual(sent_f[0]["process"], "chrome")
+        self.assertEqual(sent_f[0]["exclude_process"], "Telegram")
+
+        # 3. wait-for: --stable-frames standalone + region + validation
+        rc_w, sent_w, _ = self._run_cli_with_mock(["wait-for", "--stable-frames", "3", "--region", "10,20,300,200"])
+        self.assertEqual(rc_w, 0)
+        self.assertEqual(sent_w[0]["stable_frames"], 3)
+        self.assertEqual(sent_w[0]["region"], [10, 20, 300, 200])
+        for bad_sf in ("1", "21"):
+            rc_wb, sent_wb, out_wb = self._run_cli_with_mock(["wait-for", "--stable-frames", bad_sf])
+            self.assertEqual(rc_wb, 2)
+            self.assertEqual(sent_wb, [])
+            self.assertEqual(out_wb["error_code"], "invalid_argument")
+
+        # 4. click-uia: --pattern + --no-strict-window-bounds + --preserve-user-focus
+        rc_u, sent_u, _ = self._run_cli_with_mock([
+            "click-uia", "Submit", "--pattern", "invoke", "--no-strict-window-bounds", "--preserve-user-focus",
+        ])
+        self.assertEqual(rc_u, 0)
+        self.assertEqual(sent_u[0]["pattern"], "invoke")
+        self.assertIs(sent_u[0]["strict_window_bounds"], False)
+        self.assertIs(sent_u[0]["preserve_user_focus"], True)
+        cfg_ok = self.cli.load_default_config("/nonexistent/config.json", local=True)
+        r_bad_pat = self.cli.execute_click_uia(cfg_ok, "Submit", pattern="bogus")
+        self.assertFalse(r_bad_pat["ok"])
+        self.assertEqual(r_bad_pat["error_code"], "invalid_argument")
+
+        # 5. key / type: --no-ensure-en-layout and --ensure-en-layout
+        rc_k, sent_k, _ = self._run_cli_with_mock(["key", "Ctrl+C", "--no-ensure-en-layout", "--preserve-user-focus"])
+        self.assertEqual(rc_k, 0)
+        self.assertIs(sent_k[0]["ensure_en_layout"], False)
+        self.assertIs(sent_k[0]["preserve_user_focus"], True)
+
+        # 6. batch: --pace-ms + validation + estimate_batch_timeout scaling
+        steps_j = '[{"action":"click","x":10,"y":20},{"action":"type","text":"hi"},{"action":"key","combo":"Enter"}]'
+        rc_b, sent_b, _ = self._run_cli_with_mock([
+            "batch", steps_j, "--pace-ms", "150", "--strict-window-bounds", "--preserve-user-focus",
+        ])
+        self.assertEqual(rc_b, 0)
+        self.assertEqual(sent_b[0]["pace_ms"], 150)
+        self.assertIs(sent_b[0]["strict_window_bounds"], True)
+        self.assertIs(sent_b[0]["preserve_user_focus"], True)
+        rc_b_bad, sent_b_bad, out_b_bad = self._run_cli_with_mock(["batch", steps_j, "--pace-ms", "6000"])
+        self.assertEqual(rc_b_bad, 2)
+        self.assertEqual(sent_b_bad, [])
+        self.assertEqual(out_b_bad["error_code"], "invalid_argument")
+
+        many_steps = [{"action": "click", "x": 10, "y": 20, "wait_ms": 0} for _ in range(25)]
+        t_no_pace = self.cli.estimate_batch_timeout(many_steps, pace_ms=0)
+        t_with_pace = self.cli.estimate_batch_timeout(many_steps, pace_ms=500)
+        self.assertGreaterEqual(t_with_pace, t_no_pace + 10)
 
 
 if __name__ == "__main__":

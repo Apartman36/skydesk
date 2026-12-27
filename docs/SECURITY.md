@@ -1,4 +1,4 @@
-# Security Model & OS Boundaries (`v4.0.0`)
+# Security Model & OS Boundaries (`v5.0.0`)
 
 ## Threat Model
 
@@ -17,9 +17,10 @@
    - Non-destructive `EnsureTokenDirectorySecure`: owner+SYSTEM `DirectorySecurity` is applied *only* when creating a new directory; pre-existing directory ACLs are never stripped or overwritten.
    - C# walks all existing path ancestors (`EnsurePathSafeNoReparsePoints`) refusing `FileAttributes.ReparsePoint`; Python 3.9-3.12 refuses POSIX symlinks and Windows NTFS junctions (`os.path.isjunction` + `FILE_ATTRIBUTE_REPARSE_POINT`).
    - SSH mode caches remote tokens under host/port/path-keyed files (`~/.config/win-ssh-gui/tokens/<sha256[:16]>.token`, `0600` atomic write) so separate hosts never collide or leak tokens across targets.
-5. **Physical User Kill-Switch (fail-closed `user_interrupted`):**
-   - During `batch` and `drag`, `win-ssh-gui.exe` records the expected cursor coordinates after every synthetic mouse move/click and checks `GetCursorPos` before each subsequent step.
-   - If the physical cursor moves **`> 40 px`** away from the expected position (human intervention), execution immediately halts fail-closed with `error_code: "user_interrupted"` (`retryable: false`, reporting `delta_px`, `threshold_px: 40`, and `failed_step_index`), while `MouseDrag`'s `try/finally` guarantees held mouse buttons are cleanly released.
+5. **Hardware & Physical User Kill-Switch (fail-closed `user_interrupted`):**
+   - `CheckHardwareKillSwitch` checks `Ctrl+Alt+Pause` before every `batch` step (including step 0), during `pace_ms` sleeps, during `wait_for`, and during `drag`/`--human` trajectories.
+   - During `batch` and `drag`, `win-ssh-gui.exe` also records expected cursor coordinates and checks `GetCursorPos`; if the cursor moves **`> 40 px`** (human intervention), execution halts fail-closed with `error_code: "user_interrupted"` (`retryable: false`, releasing held mouse buttons in `finally`).
+   - `strict_window_bounds` (default ON when `expect_process`/`expect_pid`/`expect_hwnd` is set) verifies target points lie strictly inside the target window's visible DWM `rect` (`wrong_target`, `out_of_bounds: true`), and `redact_passwords` masks `ES_PASSWORD`/UIA `IsPassword` fields with solid black boxes before JPEG/PNG encoding.
 6. **Clipboard privacy & secret hygiene:**
    - `clipboard get` checks `IsClipboardMarkedPrivate()` (`ExcludeClipboardContentFromMonitorProcessing`) and fails closed with `error_code: "clipboard_private"` when password managers place protected secrets on the clipboard.
    - `type --paste` writes temporary clipboard text via `SetClipboardTextNoHistory` (attaching `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`) so pasted secrets never pollute Windows `Win+V` history or Cloud Clipboard, and restores multi-format clipboards (preserving private markers) only if `GetClipboardSequenceNumber()` is unchanged.
@@ -43,7 +44,7 @@
    - `FocusWindowPreserveState` guarantees `AttachThreadInput` detachment in `finally`, skips hung threads, and uses checked unassigned VK `0xE8` (never Alt `0x12`) only when required; it remains strictly non-elevated (`RunLevel Limited`) and never bypasses UIPI or UAC.
    - `--recipes` (`win_gui_recipe`, default off) confines all JSON files strictly inside `recipes_dir` via regex name validation (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), `Path.resolve().is_relative_to()` + `commonpath`, symlink/junction/`O_NOFOLLOW` refusal, atomic temp writes (`<= 50` steps, `<= 32 KB`), `shutdown`/nested `batch`/`recipe` rejection, non-recursive `{param}` substitution, and per-step `--disable-tools`/`--read-only` checks.
    - Strict type validation rejects `bool("false") -> True`, `str(None) -> "None"`, and invalid clipboard modes; unknown MCP tool names return JSON-RPC `-32602`.
-10. **Zero third-party binaries, zero telemetry & automated supply-chain checks:** Compiled locally on the target Windows host from 6 auditable C# source files (`windows/*.cs`) via built-in `csc.exe /warn:4 /warnaserror` (**85.5 KB / `87,552` B**, zero WPF/external deps), launched as `Interactive` / `Limited`, with **zero** outbound network calls. Repository verified continuously by GitHub Actions CI, **CodeQL** (Python SAST), **OpenSSF Scorecard** (**8.1/10**, 12 checks at 10/10, Branch-Protection 8/10), **ClusterFuzzLite + Atheris** continuous fuzzing (Fuzzing 10/10), and keyless **Sigstore + SLSA v1.0** release signing and provenance.
+10. **Zero third-party binaries, zero telemetry & automated supply-chain checks:** Compiled locally on the target Windows host from 7 auditable C# source files (`windows/*.cs`) via built-in `csc.exe /warn:4 /warnaserror` (**107.0 KB / `109,568` B**, zero WPF/external deps), launched as `Interactive` / `Limited`, with **zero** outbound network calls. Repository verified continuously by GitHub Actions CI, **CodeQL** (Python SAST), **OpenSSF Scorecard** (**8.1/10**, 12 checks at 10/10, Branch-Protection 8/10), **ClusterFuzzLite + Atheris** continuous fuzzing (Fuzzing 10/10), and keyless **Sigstore + SLSA v1.0** release signing and provenance.
 
 ---
 

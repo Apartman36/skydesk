@@ -1,5 +1,31 @@
 # Changelog
 
+## [5.0.0] - 2026-12-27
+Major reliability, realtime-loop, and biomechanical input release (**`109,568` bytes / `107.0 KB`** single C# `.exe` compiled from 7 modular `windows/*.cs` files via built-in `csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, `0` third-party pip deps):
+
+- **Realtime MCP Profile (`--profile realtime`, `--region`, `--if-changed-from`):**
+  - Added `--profile realtime` (`6` tools: `win_gui_shot`, `win_gui_focus`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_batch`) in **`7,260` chars (~1.8K tokens)**, keeping `--profile core` at **`8,283` chars (~2.07K tokens)** and `--profile full` at **`16,031` chars (~4.0K tokens)** (100% Glama TDQS compliant).
+  - Defaults `wait_ms=0` on input tools and batch steps, `max_width=960`, `quality=60`, and `diff_bbox=true` in `realtime` mode.
+  - Added sticky ROI `--region x,y,w,h` (`WIN_SSH_GUI_REGION`, inherited by `win_gui_shot` and fused `want_shot` via `shot_region`) and frame-diff gating `--if-changed-from auto|<hash>` (`WIN_SSH_GUI_IF_CHANGED_FROM`).
+  - Added `pace_ms` (`0..5000`, default `0`, recommended `150` for React/DOM inputs) to `batch` / `win_gui_batch` / `win_gui_recipe` with interruptible pacing sleeps.
+- **Native `CUIAutomation8` Control Patterns, `stable_frames`, `ensure_en_layout`, & Capture Diagnostics:**
+  - Added optional native COM control `pattern` (`invoke`, `toggle`, `expand`, `select`) to `click_uia` / `win_gui_click_uia` (`IUIAutomationElement::GetCurrentPattern` slot 14) with automatic coordinate-click fallback (`pattern_used` / `pattern_fallback`).
+  - Added `stable_frames` (`2..20` consecutive identical `frame_hash` readings, standalone or combined with `frame_change`) to `wait_for` / `win_gui_wait_for`.
+  - Added `ensure_en_layout` (`InputSend.cs`, default ON for chord hotkeys like `Ctrl+C`/`Ctrl+S`/`Ctrl+A` and `type` `clear`/`paste`, temporary EN-US `00000409` layout via `GetKeyboardLayoutList`/`LoadKeyboardLayout` with guaranteed restore in `finally`).
+  - Added `blank_frame: true` fast `<0.02 ms` 16x16 interior pixel scan in `CaptureAndSoM.cs` for blank/black `PrintWindow` frames (zero MCP schema overhead).
+  - Added `diff_bbox` (`diff_bbox: [x,y,w,h]` + `diff_changed_ratio`) physical changed-region bounding box calculation on cached DIB buffers (zero overhead when off).
+  - Added `redact_passwords` (`ES_PASSWORD` + UIA `IsPassword` solid-black masking on screenshots; opt-in on normal `shot`, free auto-redaction on `annotate=true` unless `redact_passwords=false`).
+  - Added `strict_window_bounds` (enabled by default whenever `expect_process`/`expect_pid`/`expect_hwnd` is set, verifying target point lies inside visible DWM `rect` -> `wrong_target`, `out_of_bounds: true`) and `exclude_process` + smart domain/browser candidate ranking in `focus` and background `shot`.
+  - Added `ListItem`/`DataItem` deduplication and repetitive-run collapsing in `win_gui_uia` (`dedup_omitted`) preserving `OUTPUT_SCHEMA_UIA` and never touching `annotate=true` SoM indices.
+- **Unified Hardware Kill-Switch & `preserve_user_focus`:**
+  - Added `Ctrl+Alt+Pause` hardware kill-switch (`CheckHardwareKillSwitch`) checked before every `batch` step (including step 0), during `pace_ms` sleeps, during `drag`/`wait_for`, and during human-like cursor trajectories (`error_code: "user_interrupted"`).
+  - Added opt-in `preserve_user_focus` (`focus_restored`) to restore the user's prior foreground window after mutating actions/batches (skipped on `user_interrupted`).
+- **Biomechanical Human-Like Input (`windows/HumanInput.cs`, opt-in `--human`, default `off`):**
+  - Integrated Sigma-Lognormal minimum-jerk velocity profile with `if (cum > 0.0)` normalization guard, Meyer submovement correction, 8-12 Hz Ornstein-Uhlenbeck physiological tremor, dual-4K lag-safe kill-switch retries (`>=2600 px`), per-key QWERTY timing, and Atheris fuzz coverage (`docs/HUMAN_INPUT.md` peak velocity range `~30-42%`).
+- **CI & Docs:**
+  - Raised CI compiled `.exe` ceiling to `125,000` bytes (actual `109,568` B) while keeping `/warn:4 /warnaserror /optimize`.
+  - Standardized Antigravity CLI MCP config path docs on `~/.gemini/config/mcp_config.json` (`%USERPROFILE%\.gemini\config\mcp_config.json`).
+
 ## [4.0.0] - 2026-12-25
 Modular C# & MCP architecture, concurrent per-target MCP dispatch, opt-in UIA snapshot caching & structural diff mode, and sticky `active_window` post-action shot inheritance (**`87,552` bytes / `85.5 KB` `< 88 KB`**, `0` compiler warnings, `0` third-party pip deps):
 
