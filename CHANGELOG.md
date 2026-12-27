@@ -1,7 +1,7 @@
 # Changelog
 
 ## [5.0.0] - 2026-12-27
-Major reliability, realtime-loop, and biomechanical input release (**`112,128` bytes / `109.5 KB`** single C# `.exe` compiled from 7 modular `windows/*.cs` files via built-in `csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, `0` third-party pip deps):
+Major reliability, realtime-loop, and biomechanical input release (**`112,128` bytes / `109.5 KB`** single C# `.exe` compiled from 7 modular `windows/*.cs` files via built-in `csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, `0` third-party pip deps, **`0` Windows Defender threats** on `MpCmdRun` sig `1.467.201.0`, **`194/194`** unit + static C# audit tests PASS):
 
 - **Realtime MCP Profile (`--profile realtime`, `--region`, `--if-changed-from`):**
   - Added `--profile realtime` (`6` tools: `win_gui_shot`, `win_gui_focus`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_batch`) in **`7,332` chars (~1.83K tokens)**, keeping `--profile core` at **`8,284` chars (~2.07K tokens)** and `--profile full` at **`16,040` chars (~4.01K tokens)** (100% Glama TDQS compliant).
@@ -24,8 +24,10 @@ Major reliability, realtime-loop, and biomechanical input release (**`112,128` b
   - Auto-fallback OpenSSH `ControlPath` socket directory to `/tmp/wsg-<uid>/%C` whenever `XDG_RUNTIME_DIR` or `TMPDIR` would exceed safe Unix domain socket bounds (`UNIX_PATH_MAX`, `>88 B` expanded with 40-char `%C`).
 - **Biomechanical Human-Like Input (`windows/HumanInput.cs`, opt-in `--human`, default `off`):**
   - Integrated Sigma-Lognormal velocity profile with `if (cum > 0.0)` normalization guard, Meyer submovement correction, 8-12 Hz Ornstein-Uhlenbeck physiological tremor, 4K/dual-4K lag-safe kill-switch retries (`>=1200 px` / `>=2600 px`), per-key QWERTY timing, and Atheris fuzz coverage (`docs/HUMAN_INPUT.md` peak velocity range `~30-42%`).
-- **CI & Docs:**
-  - Raised CI compiled `.exe` ceiling to `125,000` bytes (actual `112,128` B) while keeping `/warn:4 /warnaserror /optimize`.
+- **Verification, Benchmarks & CI (`docs/BENCHMARKS.md`, `README.md`):**
+  - Raised CI compiled `.exe` ceiling to `125,000` bytes (actual `112,128` B / `109.5 KB`, SHA-256 `9E9486CF284D19B1...`) while keeping `/warn:4 /warnaserror /optimize` (`0` warnings) and verified **`0` Windows Defender threats** (`MpCmdRun -ScanType 3`, RTP enabled, sig `1.467.201.0`).
+  - Verified **`194/194`** unit + static C# audit tests PASS, **`5/5`** deterministic Layer 1 ground-truth tests PASS, and **`7/7`** live `v5.0.0` feature smoke checks PASS on Windows 11 (`2560x1440`, `ru-RU` layout).
+  - Benchmarked `v4.0.0` vs `v5.0.0` across transport (`0.83 ms` local ping parity, `-40.2%` SSH cold start `59.25 -> 35.46 ms`, `-21.3%` Peak Private RAM `133.94 -> 105.44 MB`) and a **13-model GUI Agent Arena** (`78` live task runs): Codex rose `8/9 -> 9/9 (100%)` (`gpt-6-luna` fixed Chrome form `T4`), Antigravity held `12/12 (100%)` while cutting tokens `-15.8%` across all 4 models, and Local VLMs cut aggregate wall time `-11.6%` (`Qwen3.5-9B -43.9%`, `Qwen3.8-27B -8.3%`).
   - Standardized Antigravity CLI MCP config path docs on `~/.gemini/config/mcp_config.json` (`%USERPROFILE%\.gemini\config\mcp_config.json`).
 
 ## [4.0.0] - 2026-12-25

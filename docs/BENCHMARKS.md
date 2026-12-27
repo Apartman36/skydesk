@@ -1,9 +1,91 @@
-# Benchmarks (`win-ssh-gui` v4.0.0)
+# Benchmarks (`win-ssh-gui` v5.0.0)
 
-All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux VPS -> Windows 11 behind NAT`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<88 KB`, 0 warnings) + `--local` smoke checks on every push.
+All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux -> Windows 11`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<= 125 KB`, 0 warnings) + `--local` smoke checks on every push.
 
-- Reusable state-oracle & multi-app E2E suite (v3.0.0+, all 14 MCP tools + `--profile core` + physical user kill-switch + Win11 Calculator + hung-window + occluded `PrintWindow` + security + 50-op leak burst): [`scripts/bench_e2e.py`](../scripts/bench_e2e.py)
+- Reusable state-oracle & multi-app E2E suite (all 14 MCP tools + `--profile core`/`realtime` + physical user kill-switch + Win11 Calculator + hung-window + occluded `PrintWindow` + security + 50-op leak burst): [`scripts/bench_e2e.py`](../scripts/bench_e2e.py)
 - Historical v1.0.0 10-target real-world suite: [`benchmarks/results-2026-12-20.json`](../benchmarks/results-2026-12-20.json) · [`benchmarks/run_10_services.py`](../benchmarks/run_10_services.py)
+
+---
+
+## 0. `v5.0.0` vs `v4.0.0` Full Benchmark (Transport, 7/7 Live Feature Smoke, 13-Model Arena)
+
+Recorded on **2026-12-27** on the same Windows 11 Pro machine (`AMD Ryzen 7 8700F`, `32 GB` RAM, `NVIDIA GeForce RTX 5060 Ti 16 GB`, `2560x1440` @ `96 DPI`, `ru-RU` keyboard layout) comparing baseline `v4.0.0` (`ae986f9`) against release candidate `v5.0.0` (`7986b28`).
+
+### 0.1 Build, Footprint & Windows Defender Verification
+
+| Metric | `v4.0.0` (`ae986f9`) | `v5.0.0` (`7986b28`) | Delta |
+| :--- | ---: | ---: | ---: |
+| Compiled `.exe` (`csc.exe /warn:4 /warnaserror /optimize`) | `87,552` B (`85.5 KB`, 6 `.cs`) | **`112,128` B (`109.5 KB`, 7 `.cs`)** | `+24.0 KB` (`0` warnings) |
+| Third-party pip dependencies | `0` | **`0`** | `0` |
+| Windows Defender (`MpCmdRun -ScanType 3`, RTP ON) | RTP active | **`0` threats** (rc=`0`, sig `1.467.201.0`) | Clean |
+| MCP `--profile realtime` (6 tools) | N/A | **`7,332` chars (`~1,833` tok)** | New low-latency profile |
+| MCP `--profile core` (7 tools) | `7,840` chars (`~1,960` tok) | `8,284` chars (`~2,071` tok) | `+5.7%` |
+| MCP `--profile full` (14 tools) | `15,299` chars (`~3,825` tok) | `16,040` chars (`~4,010` tok) | `+4.8%` |
+| Idle Working Set / Private RAM* | `71.93` / `106.61 MB` | `30.20` / `20.74 MB` | Fresh v5 vs warm v4* |
+| Peak Private RAM (Layer 1 full suite) | `133.94 MB` | **`105.44 MB`** | **`-21.3%`** |
+| Peak Working Set / OS Peak WS | `140.46` / `155.44 MB` | `137.48` / `152.11 MB` | `-2.1%` / `-2.1%` |
+| Unit + static C# audit tests | `183/183` PASS | **`194/194` PASS** | `+11` tests |
+
+*SHA-256 of verified `v5.0.0` binary: `9E9486CF284D19B1038BA00E80C533C3999CE26E6B64B75A9ACA1EF321BD8C2F`. Idle RAM note: `v4.0.0` was measured on the already-resident listener on port `18799`, while `v5.0.0` launched fresh on isolated port `18895`.*
+
+### 0.2 Transport Comparison: SSH Linux->Win vs Local Windows (`v4.0.0` vs `v5.0.0`)
+
+| Metric (p50 / p95) | SSH `v4.0.0` | SSH `v5.0.0` (delta) | Local `v4.0.0` | Local `v5.0.0` (delta) | Local vs SSH (`v5`) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Cold start (`tools/list`, 3x) | `59.25` / `112.40 ms` | **`35.46`** / `41.21 ms` (`-40.2%`) | `50.91` / `123.52 ms` | `54.10` / `125.63 ms` (`+6.3%`) | `0.7x` (Linux fork) |
+| `ping` (10x) | `45.05` / `94.96 ms` | **`41.06`** / `100.95 ms` (`-8.9%`) | **`0.83`** / `1.09 ms` | **`0.83`** / `0.93 ms` (`0.0%`) | **`49.5x` faster** |
+| `shot` 1440p JPEG (7x, ~192 KB) | `277.22` / `294.71 ms` | `303.92` / `312.92 ms` (`+9.6%`) | `144.54` / `145.62 ms` | **`144.42`** / `145.04 ms` (`-0.1%`) | **`2.1x` faster** |
+| `uia` fresh (7x, 40 elems) | `81.63` / `84.67 ms` | **`65.45`** / `101.23 ms` (`-19.8%`) | `20.62` / `22.08 ms` | `20.95` / `22.62 ms` (`+1.6%`) | **`3.1x` faster** |
+| `uia` cached `ttl=5s` (10x) | `51.79` / `57.95 ms` | **`46.61`** / `120.87 ms` (`-10.0%`) | `6.00` / `6.71 ms` | `6.33` / `7.22 ms` (`+5.5%`) | **`7.4x` faster** |
+| `type` Unicode+Emoji 30c (5x) | `653.48` / `654.87 ms` | **`644.51`** / `654.23 ms` (`-1.4%`) | `606.33` / `610.09 ms` | **`605.37`** / `610.94 ms` (`-0.2%`) | `1.1x` |
+
+![Transport latency, Peak Private RAM, and 7/7 live v5 feature smoke verification](assets/chart-v4-vs-v5-transport.png)
+
+### 0.3 Deterministic Ground-Truth Suite (`5/5` PASS) & Live `v5.0.0` Feature Smoke (`7/7` PASS)
+
+All 5 deterministic ground-truth tasks passed in both `v4.0.0` and `v5.0.0`: `T1` SSH+Local micro-transport (`100%` exact Unicode+Emoji), `T2` WinUI3 Notepad Unicode+hotkey (`3,922 ms` v4 / `4,165 ms` v5), `T3` Calculator UIA `137 * 42 = 5754` (`2,873 ms` / `2,832 ms`), `T4` Chrome form (`10,280 ms` / `12,890 ms`), `T5` MS Paint 12-stroke house (`0.724%` ink, `523x461`, `12,275 ms` / `12,494 ms`).
+
+All 7 new `v5.0.0` live feature checks passed on Windows 11:
+
+| Feature Check | Status | Verified Result |
+| :--- | :-: | :--- |
+| `human_natural_and_casual_paint` | PASS | `natural` win_exec `2,919 ms` (`3,337 ms` wall), `casual` `3,669 ms` (`4,254 ms` wall), `3,167` ink px (`523x131`) |
+| `ensure_en_layout_ru_hotkey` | PASS | RU layout `0x0419` active before & restored after; `Ctrl+A`/`Ctrl+C` exact readback |
+| `click_uia_pattern_invoke` | PASS | `5/5` native `CUIAutomation8` `invoke` (`pattern_fallback=false`), Calculator `7 + 5 = 12` |
+| `wait_for_stable_frames_2` | PASS | 2 identical consecutive frames: CLI win_exec `264 ms`, MCP `388.7 ms` |
+| `shot_diff_bbox` | PASS | Drawn stroke `[1060,903,1500,943]` -> `diff_bbox=[1060,904,444,44]` (`ratio=0.0005`), static `0.0` |
+| `shot_redact_passwords` | PASS | `redacted_passwords=1`, `redact_incomplete=false`, win_exec `50 ms` |
+| `profile_realtime_mcp` | PASS | `6` tools, `7,332` chars (`~1,833` tok), cold `31.46 ms`, `960x540` JPEG `33.05 KB`, warm `130.84 ms` |
+
+### 0.4 13-Model GUI Agent Arena (`v4.0.0` vs `v5.0.0`, 78 Live Task Runs)
+
+Each model executed 3 live Windows 11 tasks (`T2` WinUI3 Notepad Unicode, `T4` Chrome multi-field form, `T5` MS Paint house) against `v4.0.0` and `v5.0.0` (`28/39` -> **`29/39`**, zero regressions):
+
+| Model | Harness | Score `v4 -> v5` | Wall `v4 -> v5` | Tokens `v4 -> v5` | Avg tok/s (`v5`) | Errs `v4 -> v5` |
+| :--- | :--- | :---: | ---: | ---: | ---: | :---: |
+| `Gemini Neon (Low)` | antigravity | `3/3 -> 3/3` | `13.0s -> 31.9s` | `459K -> 283K` (**`-38.3%`**) | `165.7` | `0 -> 1` |
+| `Gemini Neon (Medium)` | antigravity | `3/3 -> 3/3` | `36.4s -> 48.0s` | `558K -> 503K` (**`-9.8%`**) | `165.7` | `0 -> 1` |
+| `Gemini Helium (Low)` | antigravity | `3/3 -> 3/3` | `65.2s -> 45.3s` (**`-30.6%`**) | `352K -> 323K` (**`-8.1%`**) | `101.8` | `1 -> 0` |
+| `Gemini Helium (Medium)` | antigravity | `3/3 -> 3/3` | `15.7s -> 57.9s` | `441K -> 416K` (**`-5.9%`**) | `130.1` | `0 -> 0` |
+| `gpt-6.1-terra` | codex | `3/3 -> 3/3` | `58.8s -> 64.6s` | `247K -> 259K` (`+4.8%`) | `16.7` | `0 -> 0` |
+| `gpt-6.1-sol` | codex | `3/3 -> 3/3` | `82.2s -> 70.8s` (**`-13.8%`**) | `297K -> 261K` (**`-12.0%`**) | `15.2` | `1 -> 2` |
+| `gpt-6-luna` | codex | **`2/3 -> 3/3`** | `73.4s -> 92.3s` | `307K -> 664K` (`+116.2%`) | `20.9` | `2 -> 1` |
+| `Qwen3.5-4B (Q8_0)` | local-vlm | `2/3 -> 2/3` | `63.2s -> 65.3s` | `51K -> 63K` (`+24.6%`) | `78.0` | `0 -> 0` |
+| `Qwen3.5-9B (Q8_0)` | local-vlm | `2/3 -> 2/3` | `125.8s -> 70.6s` (**`-43.9%`**) | `45K -> 37K` (**`-17.0%`**) | `45.5` | `1 -> 2` |
+| `Qwen4-35B-A3B (UD-IQ4_NL)` | local-vlm | `2/3 -> 2/3` | `71.6s -> 77.1s` | `38K -> 40K` (`+5.0%`) | `48.0` | `1 -> 1` |
+| `Qwen3.5-4B-MTP (UD-Q4_K_XL)` | local-vlm | `1/3 -> 1/3` | `26.1s -> 26.6s` | `35K -> 35K` (`+0.0%`) | `185.1` | `0 -> 0` |
+| `Qwen3.8-27B (UD-Q4_K_M)` | local-vlm | `1/3 -> 1/3` | `304.9s -> 279.8s` (**`-8.3%`**) | `39K -> 39K` (`+0.3%`) | `9.1` | `0 -> 0` |
+| `MiniCPM-V-4.7-1B-DSpark` | local-vlm | `0/3 -> 0/3` | `14.5s -> 16.7s` | `41K -> 43K` (`+5.4%`) | `239.2` | `9 -> 7` |
+
+![13-Model GUI Agent Arena v4.0.0 vs v5.0.0](assets/chart-v4-vs-v5-arena-13models.png)
+
+Key takeaways:
+- **Codex jumped to `9/9 (100.0%)` (up from `8/9`):** `gpt-6-luna` solved `T4_chrome_form` in `v5.0.0` (in `v4.0.0` it submitted `Anton Sarychev||yes` missing the dropdown) thanks to deeper Chrome `RootWebArea` UIA traversal (`depth=14` + wrapper pass-through + DOM-aware AXTree retry).
+- **Antigravity stayed `12/12 (100.0%)` while reducing tokens across all 4 models (`-15.8%` aggregate, `1,810,465 -> 1,525,223`):** `Neon Low` dropped `-38.3%`, `Neon Medium` `-9.8%`, `Helium Low` `-8.1%` (wall `-30.6%`, errors `1 -> 0`), and `Helium Medium` `-5.9%`. Wall-time shifts on `Neon Low` and `Helium Medium` reflect cloud API `tok/s` variance (`592 -> 166` and `515 -> 130 tok/s`).
+- **Local VLMs cut total wall time by `-11.6%` (`606.2s -> 536.0s`):** `Qwen3.5-9B` ran `-43.9%` faster (`125.8s -> 70.6s`, tokens `-17.0%`) and `Qwen3.8-27B` `-8.3%` faster (`304.9s -> 279.8s`). All 6 local quantized VLMs still scored `0/6` on `T4_chrome_form` within 8 turns, showing multi-control browser forms remain harder for 1B-35B local VLMs than frontier cloud models (`7/7` cloud models passed `T4` in `v5.0.0`).
+- **Strata CLI note:** `strata 0.2.44` (`strata launch --plan`) rejected the local custom 2-shard `Qwen4-35B-A3B` `UD-IQ4_NL` GGUF with exit code `5`, so `Qwen4-35B-A3B` ran cleanly via `llama-server.exe` CUDA 12 in both `v4.0.0` and `v5.0.0`.
+
+![win-ssh-gui v1.0 to v5.0.0 release evolution](assets/chart-v5-evolution.png)
 
 ---
 
@@ -167,7 +249,7 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 
 ---
 
-## 3. Architecture Evolution (Gen 1 -> v4.0.0)
+## 3. Architecture Evolution (Gen 1 -> v5.0.0)
 
 | Generation | Transport / Execution | `ping` (p50) | `status` (p50) | Active Shot | Binary / RAM |
 | :--- | :--- | :---: | :---: | :---: | :---: |
@@ -176,7 +258,8 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 | **Gen 3 (C# `.exe`, cold SSH)** | 27 KB C# `csc.exe` + `ssh -W` | 1.89 s | 2.1 s | 3.11 s (~180 KB) | 27 KB / ~8-21 MB |
 | **Gen 4 (`v1.0.0`, ControlMaster)** | 27 KB C# `.exe` + `ssh -W` + `ControlMaster` + `batch` | 529 ms | ~600 ms | 1.05 s (JPEG) | 27 KB / ~8-24 MB |
 | **Gen 5 (`v2.5.0`, Persistent SSH)** | 97.0 KB C# `.exe` + Persistent `ssh -W` + v2-only HMAC | **61.7 ms** | **64.2 ms** | **167 ms (JPEG)** | 97.0 KB / ~24 MB active |
-| **Gen 6 (`v4.0.0`, `--local` TCP & Parallel MCP)** | **85.5 KB 6-file C# `.exe` (0 WPF) + `win_ssh_gui/mcp/` + Parallel Multi-Target + UIA Cache/Diff + Kill-Switch** | **0.59 ms** | **1.11 ms** | **9.8 ms (JPEG)** | **85.5 KB / ~24 MB bridge RSS** |
+| **Gen 6 (`v4.0.0`, `--local` TCP & Parallel MCP)** | 85.5 KB 6-file C# `.exe` (0 WPF) + `win_ssh_gui/mcp/` + Parallel Multi-Target + UIA Cache/Diff + Kill-Switch | **0.59 ms** | **1.11 ms** | **9.8 ms (JPEG)** | 85.5 KB / ~24 MB bridge RSS |
+| **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | **109.5 KB 7-file C# `.exe` (`0` Defender threats) + `--profile realtime` (`1.83K` tok) + UIA Patterns + `ensure_en_layout` + `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input** | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **144.4 ms** (1440p) / **130.8 ms** (realtime 960p) | **109.5 KB / `30.2 MB` fresh WS, `105.4 MB` peak private (`-21.3%`)** |
 
 ---
 
