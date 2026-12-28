@@ -3,15 +3,15 @@ name: skydesk
 description: Control a Windows 10/11 desktop locally (--local --auto-init) or remotely over SSH via the SkyDesk (formerly win-ssh-gui) CLI or MCP server. Use when the user asks to inspect windows, take screenshots, click/type/drag/scroll in Windows apps, read UIA trees, or automate Windows GUI workflows.
 ---
 
-# SkyDesk (formerly `win-ssh-gui`, v5.0.0)
+# SkyDesk (formerly `win-ssh-gui`, v5.1.0)
 
-Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and built-in .NET 4.x `csc.exe`): single `112.5 KB` (`115,200` B) C# `.exe` compiled from 7 modular `windows/*.cs` files, `23.7 MB` idle WS / `87.2 MB` peak WS (`53.3 MB` private, `99.0 MB` OS peak WS) under 1440p screenshot + UIA bursts, native `CUIAutomation8` control patterns, 32bpp DIB/PrintWindow capture, v2 mutual HMAC auth, hardware (`Ctrl+Alt+Pause`) + mouse kill-switch.
+Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and built-in .NET 4.x `csc.exe`): single `180.0 KB` (`184,320` B) C# `.exe` compiled from 8 modular `windows/*.cs` files including `TrayUi.cs`, `0` Defender threats, `25.1 MB` idle Private RAM with the native Fluent 2 Acrylic Tray GUI (`212/212` tests PASS), native `CUIAutomation8` control patterns, 32bpp DIB/PrintWindow capture, v2 mutual HMAC auth, hardware (`Ctrl+Alt+Pause`) + mouse kill-switch, and tray `Control | Watch only | Stop` safety controls.
 
 ## 1-Command Setup
 
-- **Local Windows / Windows VM (zero SSH):**
+- **Local Windows / Windows VM (zero SSH; `--tray` on by default, pass `--no-tray` for headless):**
   ```powershell
-  # MCP one-liner (auto-compiles and starts listener on first call)
+  # MCP one-liner (auto-compiles and starts listener + Fluent 2 Tray GUI on first call)
   uvx --from skydesk skydesk-mcp --local --auto-init
   # Lean 7-tool profile (~1.97K tokens instead of ~3.83K)
   uvx --from skydesk skydesk-mcp --local --auto-init --profile core
@@ -19,7 +19,7 @@ Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and
   uvx --from skydesk skydesk-mcp --local --auto-init --profile realtime --region 0,0,1280,720 --if-changed-from auto
   ```
 - **Antigravity CLI MCP config path:** `~/.gemini/config/mcp_config.json` (Windows: `%USERPROFILE%\.gemini\config\mcp_config.json`).
-- **Remote Linux/macOS -> Windows over SSH:**
+- **Remote macOS / Linux -> Windows over SSH (headless by default; pass `--tray` to show tray on Windows):**
   ```bash
   uvx skydesk init
   uvx --from skydesk skydesk-mcp
@@ -43,12 +43,13 @@ Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and
 - `win_gui_shot`: supports `redact_passwords=true` (free auto-masking on `annotate=true`), `diff_bbox=true`, and zero-overhead `blank_frame: true` detection on empty `PrintWindow` frames.
 - `win_gui_uia`: opt-in `cache_ttl_ms` (validates via fast `ping`, invalidated on any mutating action), `diff_only=true`, and automatic repetitive `ListItem`/`DataItem` deduplication.
 - `--recipes` (`SKYDESK_RECIPES=1` / `WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir <dir>`): opt-in **15th tool** `win_gui_recipe`; `--targets <json-file>` (`SKYDESK_TARGETS` / `WIN_SSH_GUI_TARGETS`): opt-in parallel multi-target routing; `--human off|subtle|natural|casual` (default `off`).
+- **Native Fluent 2 Tray GUI (`--tray` / `--no-tray`, `SKYDESK_TRAY=1|0`):** Default on in `--local` interactive sessions and off in SSH/CI; `Overview` + `Connect` + `?` interactive GDI+ motion preview, `WDA_EXCLUDEFROMCAPTURE` (`0x11`) screenshot exclusion, `Control | Watch only | Stop` safety switcher with in-flight `CheckMutatingAllowed()` abort, `SHOpenFolderAndSelectItems` config reveal, `TaskbarCreated` icon recovery, `PROCESS_MEMORY_COUNTERS_EX` (`PrivateUsage`) RAM readout, and `SKYDESK_TRAY_WIN10_FALLBACK=1` test toggle.
 - Safety flags: `--read-only`, `--disable-tools <csv>`, `--require-active-console`.
 
 ## Safety & Error Recovery
 
-- **Hardware + mouse kill-switch (`user_interrupted`):** Pressing `Ctrl+Alt+Pause` or moving the mouse `>40 px` during `win_gui_batch` or `win_gui_drag` aborts fail-closed (releasing mouse buttons) and returns `error_code: "user_interrupted"`. Stop and ask the user before resuming.
-- **Stop & ask user (do not retry):** `locked`, `inactive_session`, `target_elevated`, `input_blocked`, `clipboard_private`, `user_interrupted`.
+- **Hardware + mouse kill-switch (`user_interrupted`) & Tray `Watch only` (`read_only_mode`):** Pressing `Ctrl+Alt+Pause`, moving the mouse `>40 px`, or clicking `Stop` aborts fail-closed (`user_interrupted`). Switching the tray to `Watch only` aborts mutating actions (including in-flight input via `CheckMutatingAllowed()`) with `error_code: "read_only_mode"`. Stop and ask the user before resuming.
+- **Stop & ask user (do not retry):** `locked`, `inactive_session`, `target_elevated`, `input_blocked`, `clipboard_private`, `read_only_mode`, `user_interrupted`.
 - **Refresh & re-target:** `stale_layout`, `stale_element`, `wrong_target`, `no_shot_context` -> capture a fresh `win_gui_shot(annotate=true)` or `win_gui_focus`.
 - **Re-plan:** `wait_timeout`, `target_hung` -> take a screenshot and inspect window state.
 - **Ambiguous close:** `ambiguous_match` -> pick a unique title/HWND from `candidates`.

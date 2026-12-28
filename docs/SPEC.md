@@ -1,21 +1,21 @@
-# Protocol, CLI & MCP Specification (`win-ssh-gui` v5.0.0)
+# Protocol, CLI & MCP Specification (`SkyDesk` / `win-ssh-gui` v5.1.0)
 
 ## 1. Transport Architecture
 
-`win-ssh-gui` supports two persistent keep-alive transports to the same Windows loopback listener:
+`SkyDesk` (`win-ssh-gui`) supports two persistent keep-alive transports to the same Windows loopback listener:
 
 ```
-Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH)
+Local Windows / VM Agent (--local)         Remote macOS/Linux/Windows Agent (SSH)
    │  Keep-alive TCP 127.0.0.1:<gui_port>     │  Persistent ssh -T -W 127.0.0.1:<gui_port> <ssh_host>
-   │  (TCP_NODELAY, ~0.6 ms median ping)      ▼
+   │  (TCP_NODELAY, <1 ms median ping)        ▼
    │                                       OpenSSH Server on Windows (Session 0)
    └─────────────────────────┬────────────────┘
                              ▼
                TCP 127.0.0.1:<gui_port> (ExclusiveAddressUse + v2-only Mutual HMAC-SHA256)
                              │
                              ▼
-                win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker)
-                (112.5 KB / 115,200 B C# .exe via csc.exe /warn:4 /warnaserror, 0 third-party pip deps, ~24 MB bridge RSS)
+                win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker + SkyDesk-TrayUI)
+                (180.0 KB / 184,320 B 8-file C# .exe via csc.exe /warn:4 /warnaserror, 0 pip deps, 25.1 MB idle Private RAM)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Authenticated v2 connections use `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a **32 MB** response cap.
@@ -31,26 +31,31 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
   - The listener maintains a bounded LRU/TTL `ReqDedupCache` (64 entries / 16 MB / 60 s TTL, skipping `shutdown` and read-only responses `> 64 KB` to keep LOH RAM low). Duplicate in-flight requests await completion; completed replays return the cached response with `"deduplicated": true` without re-running side effects.
   - `PersistentClient` never retries after `TimeoutError` (which surfaces as `error_code: "read_timeout"`), preventing accidental double clicks/types when a slow action is still executing under `_inputLock`.
 - **Coordinate System:** Process-level `PER_MONITOR_AWARE_V2` plus per-thread `SetThreadDpiAwarenessContext` guards guarantee strict 1:1 physical pixels across screen rects, screenshots, UIA bounds, window rects, and `SendInput`. All synthetic inputs carry `dwExtraInfo = 0x57534732`.
-- **Hardware + Physical User Kill-Switch:** `Ctrl+Alt+Pause` (`CheckHardwareKillSwitch`) and `> 40 px` physical cursor shift (Euclidean distance `sqrt(dx² + dy²)` via `GetCursorPos`) abort `batch`, `drag`, `wait_for`, and `--human` trajectories fail-closed (releasing held mouse buttons in `finally`) with `error_code: "user_interrupted"`.
+- **Hardware, Physical Mouse & Tray Safety Controls:** `Ctrl+Alt+Pause` (`CheckHardwareKillSwitch`) and `> 40 px` physical cursor shift (Euclidean distance `sqrt(dx² + dy²)` via `GetCursorPos`) abort `batch`, `drag`, `wait_for`, and `--human` trajectories fail-closed (releasing held mouse buttons in `finally`) with `error_code: "user_interrupted"`. On top of that, `CheckMutatingAllowed()` enforces both pause and in-flight tray `Read-Only` (`Watch only`) aborts across `InputSend.cs`, `HumanInput.cs`, `Program.cs`, and `UiaTree.cs` (`error_code: "read_only_mode"`).
+- **Native Fluent 2 Acrylic System Tray GUI (`windows/TrayUi.cs`):** Runs on a dedicated `SkyDesk-TrayUI` STA thread (never sharing `StaWorker`), enabled by default in `--local` interactive sessions (auto-disabled in CI, Session 0, and non-interactive desktops) and disabled by default in SSH mode; override with `--tray` / `--no-tray` (`SKYDESK_TRAY=1|0`, `SKYDESK_NO_TRAY=1`).
+  - **Windowing & Rendering:** Frameless Windows 11 rounded flyout (`DWMWA_WINDOW_CORNER_PREFERENCE`, `DWMWA_SYSTEMBACKDROP_TYPE` Acrylic/Mica via 32bpp premultiplied `DibSurface`, `ntdll!RtlGetVersion` build detection, automatic Windows 10 rounded fallback; force Win10 path for testing via `SKYDESK_TRAY_WIN10_FALLBACK=1`) with auto Dark/Light theme (`AppsUseLightTheme`), `Overview` + `Connect` tabs, `?` interactive GDI+ motion preview, and `WM_DPICHANGED` work-area clamping.
+  - **Capture Exclusion & Safety Mode Switcher:** Applies `SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE)` (`0x11`) by default (`--tray-allow-capture` opts out) with zero WinForms `ToolTip` HWNDs. Exposes the unified **`Control | Watch only | Stop`** switcher (`_uiReadOnly` / `_uiPaused`, zero TCP unpause/unlock endpoints), reveals config files via native `SHOpenFolderAndSelectItems` (zero `Process.Start`), recovers its tray icon after `explorer.exe` restarts via `RegisterWindowMessage("TaskbarCreated")`, and reports Private Bytes RAM via `PROCESS_MEMORY_COUNTERS_EX` (`PrivateUsage`).
 
 ---
 
-## 2. CLI Commands (`win-ssh-gui`)
+## 2. CLI Commands (`skydesk` / `win-ssh-gui`)
 
-Global/shared connection flags (`--local`, `--gui-port`, `--local-dir`, `--token-file`, `--config`, `--allow-v1-fallback`) may be passed either before or after any subcommand.
+Global/shared connection flags (`--local`, `--gui-port`, `--local-dir`, `--token-file`, `--config`, `--tray`, `--no-tray`, `--allow-v1-fallback`) may be passed either before or after any subcommand.
 
-- `init [--local] [--no-task] [--source <path>]`: Compiles modular `windows/*.cs` via `csc.exe /warn:4 /optimize` (**112.5 KB / `115,200` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
+- `init [--local] [--tray|--no-tray] [--no-task] [--source <path>]`: Compiles all 8 modular `windows/*.cs` files (including `TrayUi.cs`) via `csc.exe /warn:4 /warnaserror /optimize` (**180.0 KB / `184,320` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener (`--tray` by default in `--local` interactive sessions, `--no-tray` in SSH/CI), and verifies `ping`.
 - `doctor [--local]`: Outputs JSON diagnostics (OS, Python, `csc.exe` or `ssh`/`scp`, `.exe` size, token symlink/junction check, `ping` latency, session & lock state).
-- `mcp-config [--local] [--client antigravity|claude|codex|cursor|json]`: Read-only generator emitting PyPI `uvx --from win-ssh-gui win-ssh-gui-mcp` configs (Antigravity CLI config lives at `~/.gemini/config/mcp_config.json` / `%USERPROFILE%\.gemini\config\mcp_config.json`).
+- `mcp-config [--local] [--client antigravity|claude|codex|cursor|json]`: Read-only generator emitting PyPI `uvx --from skydesk skydesk-mcp` configs (Antigravity CLI config lives at `~/.gemini/config/mcp_config.json` / `%USERPROFILE%\.gemini\config\mcp_config.json`; `claude_desktop` paths are OS-aware across `darwin`, `linux`, and `win32`).
 - `ping`, `status`, `shot`, `uia`, `wait-for`, `focus`, `click`, `click-uia`, `drag`, `scroll`, `type`, `key`, `clipboard`, `batch`, `shutdown`.
 - Secret-safe text input: `type --text-file <path|->` and `clipboard set --text-file <path|->` read UTF-8 text from a file or `stdin` (`-`) instead of command-line arguments.
+- Listener flags (`win-ssh-gui.exe`): `--port <N>`, `--token-file <path>`, `--tray`, `--no-tray`, `--tray-allow-capture`, `--allow-v1`, `--require-v2`. Launching `win-ssh-gui.exe` directly with no arguments defaults to tray mode, activates an existing tray instance via `AllowSetForegroundWindow`, or shows a notice if an existing instance is headless.
+- macOS/Linux SSH compatibility: OpenSSH `ControlPath` enforces an `84`-byte expanded budget with `/tmp` fallback so sockets stay within macOS `UNIX_PATH_MAX` (`104` bytes) under long `/var/folders/...` `TMPDIR` paths.
 
 ---
 
 ## 3. Request Actions (JSON Protocol)
 
 ### `ping`
-Health check returning `version`, `pid`, `port`, `ram_mb` (via `K32GetProcessMemoryInfo`), `locked`, `session_id`, `is_active_console`, `active_hwnd`, `active_window`, `mutation_seq`, 12-char `layout_hash`, `req_id`, and `exec_ms`.
+Health check returning `version`, `pid`, `port`, `ram_mb` (Private Bytes via `K32GetProcessMemoryInfo` and `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage`), `locked`, `paused`, `read_only`, `tray`, `session_id`, `is_active_console`, `active_hwnd`, `active_window`, `mutation_seq`, 12-char `layout_hash`, `req_id`, and `exec_ms`.
 
 ### `status`
 Returns `locked` (`OpenInputDesktop`), `session_id`, `is_active_console`, `layout_hash`, `active_window_on_current_desktop`, `screen` (foreground window/process/PID/`active_hwnd`, `GetGUIThreadInfo` caret telemetry `caret_rect`/`caret_blinking`, `in_menu_mode`, `in_popup_menu`, `focused_control_hwnd`, and optional `modal_popup` from `GW_ENABLEDPOPUP`), `monitors` (via `EnumDisplayMonitors` with physical rect and `dpi_x`/`dpi_y`), and up to 30 visible non-cloaked top-level `windows` (with `hwnd` and physical `rect`) via single-pass `EnumWindows` + `DWMWA_CLOAKED` + `QueryFullProcessImageName`.
@@ -105,8 +110,9 @@ Exposes **14 tools** (`--profile full`, default, **`15,316` chars / ~3.83K token
 - **Shot-space coordinate mapping (`coord_space: "shot"`):** supported in Python MCP on `win_gui_click`, `win_gui_drag`, `win_gui_scroll`, `win_gui_batch` (top-level and per-step), and `win_gui_recipe` with zero C# binary overhead. Maps `[0..width-1, 0..height-1]` coordinates from the most recent screenshot (`win_gui_shot` or fused `want_shot=true`) via `shot_rect[0] + img_x * scale_x` / `shot_rect[1] + img_y * scale_y`, auto-attaches the shot's `expected_layout_hash` when omitted, and fails closed with `no_shot_context` (no cached shot) or `point_off_screen` (out of shot bounds).
 - 100% parameter descriptions across all tool `inputSchema`, compact `win_gui_batch.steps.items` (`additionalProperties: true`, zero `oneOf`/`anyOf`), and all 4 `outputSchema`s; strict validators (`_as_bool`, `_as_int`, `_as_str`); standard MCP `title` & `annotations`; JSON-RPC `-32602` for unknown tool names.
 - **`outputSchema` + `structuredContent` strictly on the 4 non-image tools** (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`) when `ok: true`; **never** emitted on `win_gui_shot`, `want_shot` tools, or error responses (preserving Codex CLI image rendering).
-- **1-command `--auto-init` (`--local` mode):** automatically invokes `init --local --no-task` (quiet, race-safe locked, once per endpoint) if the local listener is not yet initialized or unreachable on the first tool call, then retries the call seamlessly. Never triggers on `untrusted_listener`, `locked`, `unauthorized`, `read_timeout`, or `user_interrupted`.
+- **1-command `--auto-init` (`--local` mode):** automatically invokes `init --local --no-task` (quiet, race-safe locked, once per endpoint, honoring `--tray` / `--no-tray` or `SKYDESK_TRAY`) if the local listener is not yet initialized or unreachable on the first tool call, then retries the call seamlessly. Never triggers on `untrusted_listener`, `locked`, `unauthorized`, `read_timeout`, `read_only_mode`, or `user_interrupted`.
 - **Profiles & Policy controls:**
+  - `--tray` / `--no-tray` (`SKYDESK_TRAY=1|0`): controls whether `--auto-init` and `--targets` fleet targets launch the Windows listener with the native Fluent 2 Tray GUI (default on in `--local` interactive sessions, off in SSH and CI).
   - `--profile core` / `WIN_SSH_GUI_PROFILE=core`: exposes the 7 main tools (`win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`) while keeping all actions usable as steps inside `win_gui_batch`.
   - `--recipes` / `WIN_SSH_GUI_RECIPES=1` (+ optional `--recipes-dir` / `WIN_SSH_GUI_RECIPES_DIR`): opt-in (default off, 0 default token overhead) safe JSON recipe layer (`win_ssh_gui/recipes.py`) exposing 1 compact tool **`win_gui_recipe`** (`mode`: `list|get|save|delete|run`, `name`, `process`, `description`, `steps`, `params`, `want_shot`, `dry_run`). Enforces regex name validation (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), `Path.resolve().is_relative_to()` confinement, symlink/junction refusal (`symlink_refused` / `path_outside_recipes_dir`), atomic writes (`<= 50` steps, `<= 32 KB`), `shutdown`/nested `batch`/`recipe` rejection, non-recursive `{param}` substitution, recipe `process` -> `expect_process` propagation, `dry_run` preview, and per-step `--disable-tools`/`--read-only` checks before executing through `win_gui_batch`.
   - `--targets <json-file>` / `WIN_SSH_GUI_TARGETS`: opt-in (default off, 0 extra tokens and 0 C# bytes when omitted) multi-target routing in the Python MCP layer. Loads a validated JSON map of target names to target configs (`host`, `user`, `port`/`ssh_port`, `identity`/`key`, `gui_port`, `local`, `auto_init`, `config`, `description`, plus optional `"default"`), adds an optional `target` enum parameter to GUI tools, and exposes a compact read-only **`win_gui_targets`** tool (`outputSchema` + `structuredContent`). Distinct targets execute concurrently via a bounded worker pool while each target has a dedicated execution lock, isolated `PersistentClient` transport, isolated `_shot_meta` cache (`coord_space="shot"` + sticky `active_window`), and isolated UIA snapshot cache; unrecognized target names fail closed with `unknown_target`, and path traversal, symlinks/junctions, or malformed configs are rejected on startup.
@@ -119,7 +125,8 @@ Exposes **14 tools** (`--profile full`, default, **`15,316` chars / ~3.83K token
 ## 5. Error Codes & Guarantees
 
 Every error response includes structured `error_code`, concise `error`, and (enriched by the MCP adapter via `ERROR_HINTS`) actionable `hint` and boolean `retryable`:
-- `user_interrupted`: physical user moved the mouse `> 40 px` during `batch` or `drag` (`delta_px`, `threshold_px: 40`, `retryable: false`).
+- `user_interrupted`: physical user moved the mouse `> 40 px`, pressed `Ctrl+Alt+Pause`, or clicked `Stop` in the tray during `batch`, `drag`, `wait_for`, or `--human` input (`delta_px`, `threshold_px: 40`, `retryable: false`).
+- `read_only_mode`: tray `Watch only` (`Read-Only`) mode is active; mutating actions (including in-flight input checked via `CheckMutatingAllowed()`) are aborted fail-closed (`read_only: true`, `retryable: false`).
 - `unauthorized` / `untrusted_listener`: invalid token, plaintext v1 rejected by v2-only default, or listener failed v2 mutual HMAC authentication challenge (token never sent to rogue listener).
 - `not_initialized`: `--local` listener binary/token not built yet (`win-ssh-gui init --local` or `--auto-init`).
 - `tool_disabled`: MCP tool (or batch step / `type(uia_index)`) blocked by `--read-only` or `--disable-tools`.

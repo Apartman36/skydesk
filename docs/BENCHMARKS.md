@@ -1,9 +1,24 @@
-# Benchmarks (`SkyDesk` / `win-ssh-gui` v5.0.0)
+# Benchmarks (`SkyDesk` / `win-ssh-gui` v5.1.0)
 
-All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux -> Windows 11`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<= 125 KB`, 0 warnings) + `--local` smoke checks on every push.
+All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux -> Windows 11`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<= 180 KB` / `184,320 B` in `v5.1.0`, `0` warnings) + `--local` smoke checks on every push.
 
 - Reusable state-oracle & multi-app E2E suite (all 14 MCP tools + `--profile core`/`realtime` + physical user kill-switch + Win11 Calculator + hung-window + occluded `PrintWindow` + security + 50-op leak burst): [`scripts/bench_e2e.py`](../scripts/bench_e2e.py)
 - Historical v1.0.0 10-target real-world suite: [`benchmarks/results-2026-12-20.json`](../benchmarks/results-2026-12-20.json) · [`benchmarks/run_10_services.py`](../benchmarks/run_10_services.py)
+
+---
+
+## `v5.1.0` Native Fluent 2 Tray GUI & Binary Evolution
+
+Verified live on **2026-12-28** on the same Windows 11 Pro machine (`Ryzen 7 8700F`, `32 GB` RAM, `RTX 5060 Ti 16 GB`, `2560x1440`) after adding the native Fluent 2 Acrylic System Tray GUI (`windows/TrayUi.cs`, `--tray` default on in `--local`, `--no-tray` default in SSH). All `v5.0.0` Arena and Head-to-Head rows in Sections `0` and `0.5` below remain untouched and reflect the `v5.0.0` headless (`112.5 KB`) run.
+
+| Metric | `v5.0.0` (headless) | `v5.1.0` (with Fluent 2 Tray GUI) | Notes |
+| :--- | ---: | ---: | :--- |
+| Compiled `.exe` (`csc.exe /warn:4 /warnaserror /optimize`) | `115,200` B (`112.5 KB`, 7 `.cs`) | **`184,320` B (`180.0 KB`, 8 `.cs`)** | `+67.5 KB` for `TrayUi.cs` (`0` warnings, still **111x smaller** than DeskDive) |
+| Third-party pip dependencies | `0` | **`0`** | Zero WPF/NuGet/external deps |
+| Windows Defender (`MpCmdRun -ScanType 3`, RTP ON) | `0` threats | **`0` threats** | Clean scan; zero `Process.Start`, `SetWindowsHookEx`, or `ToolTip` HWNDs |
+| Idle Private RAM (`PROCESS_MEMORY_COUNTERS_EX`) | `19.11 MB` | **`25.13 MB`** (`25.1 MB` rounded) | **`31.6 MB`** Private RAM with Control Panel open |
+| Warm local `ping` (`win_exec_ms`) | `0 ms` (`0.83 ms` TCP p50) | **`0 ms`** (`<1 ms` TCP loopback) | No tray overhead on TCP dispatch path |
+| Unit + static C# audit tests | `203/203` PASS | **`212/212` PASS** | `+9` tests covering Tray GUI, `CheckMutatingAllowed`, and macOS/Linux hardening |
 
 ---
 
@@ -311,7 +326,7 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 
 ---
 
-## 3. Architecture Evolution (Gen 1 -> v5.0.0)
+## 3. Architecture Evolution (Gen 1 -> v5.1.0)
 
 | Generation | Transport / Execution | `ping` (p50) | `status` (p50) | Active Shot | Binary / RAM |
 | :--- | :--- | :---: | :---: | :---: | :---: |
@@ -321,7 +336,8 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 | **Gen 4 (`v1.0.0`, ControlMaster)** | 27 KB C# `.exe` + `ssh -W` + `ControlMaster` + `batch` | 529 ms | ~600 ms | 1.05 s (JPEG) | 27 KB / ~8-24 MB |
 | **Gen 5 (`v2.5.0`, Persistent SSH)** | 97.0 KB C# `.exe` + Persistent `ssh -W` + v2-only HMAC | **61.7 ms** | **64.2 ms** | **167 ms (JPEG)** | 97.0 KB / ~24 MB active |
 | **Gen 6 (`v4.0.0`, `--local` TCP & Parallel MCP)** | 85.5 KB 6-file C# `.exe` (0 WPF) + `win_ssh_gui/mcp/` + Parallel Multi-Target + UIA Cache/Diff + Kill-Switch | **0.59 ms** | **1.11 ms** | **9.8 ms (JPEG)** | 85.5 KB / ~24 MB bridge RSS |
-| **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | **112.5 KB 7-file C# `.exe` + `--profile realtime` (`1.76K` tok) + UIA Patterns + `ensure_en_layout` + 4x BGR `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input + Zero-LOH Hash/Dedup Diet** | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **138.6 ms** (1440p) / **130.8 ms** (realtime 960p) | **112.5 KB / `23.7 MB` fresh WS, `19.1 MB` fresh Private** |
+| **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | 112.5 KB 7-file C# `.exe` + `--profile realtime` (`1.76K` tok) + UIA Patterns + `ensure_en_layout` + 4x BGR `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input + Zero-LOH Hash/Dedup Diet | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **138.6 ms** (1440p) / **130.8 ms** (realtime 960p) | 112.5 KB / `23.7 MB` fresh WS, `19.1 MB` fresh Private |
+| **Gen 8 (`v5.1.0`, Fluent 2 Tray GUI + macOS/Linux Hardening)** | **180.0 KB (`184,320` B) 8-file C# `.exe` (`TrayUi.cs`) + Windows 11 Acrylic/Mica Tray Panel (`Overview` + `Connect` + `?` GDI+ Motion Preview) + `Control \| Watch only \| Stop` + `WDA_EXCLUDEFROMCAPTURE` + macOS `ControlPath` & Symlink Hardening** | **`0 ms`** warm `win_exec_ms` (`<1 ms` local TCP) | **1.11 ms** | **138.6 ms** (1440p) | **180.0 KB / `25.13 MB` idle Private (`31.6 MB` panel open), `0` Defender threats, `212/212` tests** |
 
 ---
 
