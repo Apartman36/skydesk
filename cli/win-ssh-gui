@@ -1290,6 +1290,37 @@ class PersistentClient:
         self._stderr_drainer = None
         self._authed = False
         self._legacy_v1 = False
+        self._req_seq = 0
+        self._active_seq = 0
+        self._interrupted_seq = -1
+
+    def _is_interrupted(self, seq: int | None = None) -> bool:
+        target = self._active_seq if seq is None else seq
+        return target > 0 and self._interrupted_seq >= target
+
+    def interrupt(self) -> None:
+        """Non-blocking cooperative interrupt for an in-flight RPC socket/subprocess."""
+        seq = self._active_seq
+        if seq > 0:
+            self._interrupted_seq = seq
+        sock = self._sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        reader = self._proc_reader
+        if reader is not None:
+            try:
+                reader.close()
+            except Exception:
+                pass
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
 
     @staticmethod
     def _v1_fallback_allowed(cfg: dict) -> bool:
@@ -1386,10 +1417,14 @@ class PersistentClient:
     def _read_line(self, timeout: float) -> bytes:
         max_bytes = MAX_RESP_BYTES
         if self._mode == "local":
-            assert self._sock is not None
+            sock = self._sock
+            if sock is None:
+                raise OSError("Local socket closed")
             deadline = time.monotonic() + float(timeout)
             scanned = 0
             while True:
+                if self._is_interrupted() or sock.fileno() < 0:
+                    raise OSError("Connection interrupted")
                 nl = self._sock_buf.find(b"\n", scanned)
                 if nl >= 0:
                     line = bytes(self._sock_buf[:nl + 1])
@@ -1399,12 +1434,18 @@ class PersistentClient:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(f"Request timed out after {timeout:.0f}s")
-                self._sock.settimeout(remaining)
+                sock.settimeout(min(remaining, 0.15))
                 try:
-                    chunk = self._sock.recv(65536)
+                    chunk = sock.recv(65536)
                 except (socket.timeout, TimeoutError):
-                    raise TimeoutError(f"Request timed out after {timeout:.0f}s")
+                    if self._is_interrupted() or sock.fileno() < 0:
+                        raise OSError("Connection interrupted")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Request timed out after {timeout:.0f}s")
+                    continue
                 if not chunk:
+                    if self._is_interrupted():
+                        raise OSError("Connection interrupted")
                     rest = bytes(self._sock_buf)
                     self._sock_buf.clear()
                     return rest
@@ -1744,6 +1785,8 @@ class PersistentClient:
         deadline = time.monotonic() + max(1.0, float(timeout))
         attempt_idx = start_backoff_idx
         while True:
+            if self._is_interrupted():
+                raise OSError("Connection interrupted")
             try:
                 self._open_transport(cfg, timeout)
                 raw_resp = self._authenticate(cfg, token, timeout, pipelined_req=raw_req)
@@ -1751,6 +1794,8 @@ class PersistentClient:
                     return self._send_v1_unlocked(cfg, payload, req_id, token, timeout)
                 return raw_resp
             except TransportError as exc:
+                if self._is_interrupted():
+                    raise
                 if (
                     is_ssh
                     and exc.error_code == "transport_unreachable"
@@ -1769,73 +1814,81 @@ class PersistentClient:
         key = self._make_endpoint_key(cfg)
         req_id = str(payload.get("req_id") or uuid.uuid4().hex)
         with self._lock:
-            if self._endpoint_key != key:
-                self._close_unlocked()
-            if self._legacy_v1 and not self._v1_fallback_allowed(cfg):
-                self._close_unlocked()
+            self._req_seq += 1
+            my_seq = self._req_seq
+            self._active_seq = my_seq
+            try:
+                return self._send_locked(cfg, payload, token, timeout, key, req_id, my_seq)
+            finally:
+                if self._active_seq == my_seq:
+                    self._active_seq = 0
 
-            if self._legacy_v1:
-                return self._send_v1_unlocked(cfg, payload, req_id, token, timeout)
+    def _send_locked(
+        self,
+        cfg: dict,
+        payload: dict,
+        token: str,
+        timeout: float,
+        key: tuple,
+        req_id: str,
+        my_seq: int,
+    ) -> dict:
+        if self._endpoint_key != key:
+            self._close_unlocked()
+        if self._legacy_v1 and not self._v1_fallback_allowed(cfg):
+            self._close_unlocked()
 
-            req = dict(payload)
-            req["req_id"] = req_id
-            req["keep_alive"] = True
-            raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
+        if self._legacy_v1:
+            return self._send_v1_unlocked(cfg, payload, req_id, token, timeout)
 
-            reused = bool(
-                self._authed
-                and (self._sock is not None or (self._proc is not None and self._proc.poll() is None))
-            )
+        req = dict(payload)
+        req["req_id"] = req_id
+        req["keep_alive"] = True
+        raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
 
-            if reused:
-                try:
-                    self._write_raw(raw_req)
-                    raw_resp = self._read_line(timeout=float(timeout))
-                    if not raw_resp:
-                        raise EOFError("Connection closed by listener")
-                    if not raw_resp.endswith(b"\n"):
-                        raise TruncatedFrameError("Truncated JSON frame (EOF before newline)")
-                except (TimeoutError, socket.timeout):
-                    # Never retry after a read timeout: the action may still be running under _inputLock
+        reused = bool(
+            self._authed
+            and (self._sock is not None or (self._proc is not None and self._proc.poll() is None))
+        )
+
+        if reused:
+            try:
+                self._write_raw(raw_req)
+                raw_resp = self._read_line(timeout=float(timeout))
+                if not raw_resp:
+                    raise EOFError("Connection closed by listener")
+                if not raw_resp.endswith(b"\n"):
+                    raise TruncatedFrameError("Truncated JSON frame (EOF before newline)")
+            except (TimeoutError, socket.timeout):
+                # Never retry after a read timeout: the action may still be running under _inputLock
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
+                raise
+            except TruncatedFrameError:
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
+                raise
+            except (BrokenPipeError, ConnectionResetError, EOFError, OSError) as exc:
+                if self._is_interrupted(my_seq):
                     self._close_unlocked(evict_master=(self._mode == "ssh"))
                     raise
-                except TruncatedFrameError:
-                    self._close_unlocked(evict_master=(self._mode == "ssh"))
-                    raise
-                except (BrokenPipeError, ConnectionResetError, EOFError, OSError) as exc:
-                    # Only reconnect & retry once on write failure or EOF/reset BEFORE the first response byte
-                    had_partial = self._has_partial_response_bytes()
-                    is_ssh = (self._mode == "ssh")
-                    if had_partial:
-                        self._close_unlocked(evict_master=is_ssh)
-                        raise TruncatedFrameError("Truncated JSON frame (connection closed mid-frame)") from exc
-                    err_detail = self._collect_ssh_stderr() if is_ssh else ""
-                    dead_master = is_ssh and (
-                        bool(err_detail)
-                        or isinstance(exc, (BrokenPipeError, ConnectionResetError))
-                    )
-                    self._close_unlocked(evict_master=dead_master)
-                    start_idx = 0
-                    if dead_master and self._RECONNECT_BACKOFF_DELAYS:
-                        time.sleep(self._RECONNECT_BACKOFF_DELAYS[0])
-                        start_idx = 1
-                    try:
-                        result = self._connect_and_send_pipelined_unlocked(
-                            cfg, payload, req_id, raw_req, token, timeout, start_backoff_idx=start_idx
-                        )
-                        if isinstance(result, dict):
-                            return result
-                        raw_resp = result
-                    except Exception:
-                        self._close_unlocked(evict_master=(self._mode == "ssh"))
-                        raise
-                except Exception:
-                    self._close_unlocked(evict_master=(self._mode == "ssh"))
-                    raise
-            else:
+                # Only reconnect & retry once on write failure or EOF/reset BEFORE the first response byte
+                had_partial = self._has_partial_response_bytes()
+                is_ssh = (self._mode == "ssh")
+                if had_partial:
+                    self._close_unlocked(evict_master=is_ssh)
+                    raise TruncatedFrameError("Truncated JSON frame (connection closed mid-frame)") from exc
+                err_detail = self._collect_ssh_stderr() if is_ssh else ""
+                dead_master = is_ssh and (
+                    bool(err_detail)
+                    or isinstance(exc, (BrokenPipeError, ConnectionResetError))
+                )
+                self._close_unlocked(evict_master=dead_master)
+                start_idx = 0
+                if dead_master and self._RECONNECT_BACKOFF_DELAYS:
+                    time.sleep(self._RECONNECT_BACKOFF_DELAYS[0])
+                    start_idx = 1
                 try:
                     result = self._connect_and_send_pipelined_unlocked(
-                        cfg, payload, req_id, raw_req, token, timeout
+                        cfg, payload, req_id, raw_req, token, timeout, start_backoff_idx=start_idx
                     )
                     if isinstance(result, dict):
                         return result
@@ -1843,28 +1896,42 @@ class PersistentClient:
                 except Exception:
                     self._close_unlocked(evict_master=(self._mode == "ssh"))
                     raise
-
+            except Exception:
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
+                raise
+        else:
             try:
-                resp = self._parse_json_line(raw_resp)
-            except TruncatedFrameError:
+                result = self._connect_and_send_pipelined_unlocked(
+                    cfg, payload, req_id, raw_req, token, timeout
+                )
+                if isinstance(result, dict):
+                    return result
+                raw_resp = result
+            except Exception:
                 self._close_unlocked(evict_master=(self._mode == "ssh"))
                 raise
-            except EOFError:
-                self._close_unlocked(evict_master=(self._mode == "ssh"))
-                raise
-            except json.JSONDecodeError as exc:
-                self._close_unlocked(evict_master=(self._mode == "ssh"))
-                snippet = self._first_line(raw_resp)[:200]
-                return {
-                    "ok": False,
-                    "error_code": "truncated_frame",
-                    "retryable": True,
-                    "error": f"Truncated or invalid JSON frame: {snippet} ({exc})",
-                }
 
-            if payload.get("action") == "shutdown":
-                self._close_unlocked()
-            return resp
+        try:
+            resp = self._parse_json_line(raw_resp)
+        except TruncatedFrameError:
+            self._close_unlocked(evict_master=(self._mode == "ssh"))
+            raise
+        except EOFError:
+            self._close_unlocked(evict_master=(self._mode == "ssh"))
+            raise
+        except json.JSONDecodeError as exc:
+            self._close_unlocked(evict_master=(self._mode == "ssh"))
+            snippet = self._first_line(raw_resp)[:200]
+            return {
+                "ok": False,
+                "error_code": "truncated_frame",
+                "retryable": True,
+                "error": f"Truncated or invalid JSON frame: {snippet} ({exc})",
+            }
+
+        if payload.get("action") == "shutdown":
+            self._close_unlocked()
+        return resp
 
     request = send
 

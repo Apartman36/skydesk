@@ -958,14 +958,14 @@ def _interrupt_active_transport(cli, target_client=None) -> None:
     client = target_client if target_client is not None else getattr(cli, "_PERSISTENT_CLIENT", None)
     if client is None:
         return
+    interrupt_fn = getattr(client, "interrupt", None)
+    if callable(interrupt_fn):
+        interrupt_fn()
+        return
     sock = getattr(client, "_sock", None)
     if sock is not None:
         try:
             sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        try:
-            sock.close()
         except OSError:
             pass
     proc = getattr(client, "_proc", None)
