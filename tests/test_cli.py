@@ -1806,6 +1806,109 @@ class TestCliV20(unittest.TestCase):
         self.assertIs(click_p["diff_bbox"], True)
         self.assertIs(click_p["redact_passwords"], True)
 
+    def test_v500_swarm_audit_cli_eof_unauthorized_flags_and_click_uia_annotate_max(self):
+        import queue
+        import time
+
+        # 1. _PipeStreamReader._put_eof() never drops unread chunks when queue is full
+        reader = object.__new__(self.cli._PipeStreamReader)
+        reader._q = queue.Queue(maxsize=1)
+        reader._closed = threading.Event()
+        reader._q.put(b"important-chunk\n")
+
+        eof_thread = threading.Thread(target=reader._put_eof, daemon=True)
+        eof_thread.start()
+        time.sleep(0.05)
+        self.assertTrue(eof_thread.is_alive())
+        first = reader._q.get(timeout=1.0)
+        eof_thread.join(timeout=1.0)
+        self.assertFalse(eof_thread.is_alive())
+        second = reader._q.get(timeout=1.0)
+        self.assertEqual(first, b"important-chunk\n")
+        self.assertIsNone(second)
+
+        # 2. UnauthorizedError returns explicit error_code="unauthorized" in local & SSH paths
+        class _UnauthClient:
+            def send(self, _cfg, _payload, token="", timeout=20.0):
+                raise self.cli_cls("bad token")
+
+        _UnauthClient.cli_cls = self.cli.UnauthorizedError
+
+        cfg_local = self.cli.load_default_config("/nonexistent/config.json", local=True)
+        with mock.patch.object(self.cli, "fetch_local_token", return_value="tok"):
+            r_loc = self.cli.send_request_local(
+                cfg_local, {"action": "ping"}, retry_autostart=False, client=_UnauthClient()
+            )
+        self.assertFalse(r_loc["ok"])
+        self.assertEqual(r_loc.get("error_code"), "unauthorized")
+
+        cfg_ssh = self.cli.load_default_config("/nonexistent/config.json", local=False)
+        with mock.patch.object(self.cli, "fetch_token", return_value="tok"):
+            r_ssh = self.cli.send_request(
+                cfg_ssh, {"action": "ping"}, retry_autostart=False, client=_UnauthClient()
+            )
+        self.assertFalse(r_ssh["ok"])
+        self.assertEqual(r_ssh.get("error_code"), "unauthorized")
+
+        # 3. Dead CLI flags removed from mouse/key commands while kept on valid commands
+        parser = self.cli.build_parser()
+        for bad_argv in (
+            ["click", "10", "20", "--ensure-en-layout"],
+            ["click-uia", "OK", "--ensure-en-layout"],
+            ["drag", "1", "2", "3", "4", "--ensure-en-layout"],
+            ["scroll", "10", "20", "-3", "--ensure-en-layout"],
+            ["key", "enter", "--strict-window-bounds"],
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                with mock.patch("sys.stderr", io.StringIO()):
+                    parser.parse_args(bad_argv)
+            self.assertEqual(cm.exception.code, 2, f"Expected argparse error for {bad_argv}")
+
+        ok_type = parser.parse_args(["type", "hello", "--ensure-en-layout"])
+        self.assertTrue(ok_type.ensure_en_layout)
+        ok_key = parser.parse_args(["key", "ctrl+c", "--ensure-en-layout"])
+        self.assertTrue(ok_key.ensure_en_layout)
+        ok_click = parser.parse_args(["click", "10", "20", "--strict-window-bounds"])
+        self.assertTrue(ok_click.strict_window_bounds)
+
+        # 4. execute_click_uia forwards annotate_max (native + legacy fallback) and validates > 300
+        bad_ann = self.cli.execute_click_uia(
+            cfg_local, "Save", want_shot=True, shot_annotate=True, annotate_max=301
+        )
+        self.assertFalse(bad_ann["ok"])
+        self.assertEqual(bad_ann.get("error_code"), "invalid_argument")
+
+        native_calls = []
+
+        def fake_native(_cfg, payload, retry_autostart=True, timeout=20, client=None):
+            native_calls.append(dict(payload))
+            return {"ok": True, "action": "click_uia"}
+
+        with mock.patch.object(self.cli, "send_request", side_effect=fake_native):
+            r_nat = self.cli.execute_click_uia(
+                cfg_local, "Save", want_shot=True, shot_annotate=True, annotate_max=80
+            )
+        self.assertTrue(r_nat["ok"])
+        self.assertEqual(native_calls[0]["annotate_max"], 80)
+
+        leg_calls = []
+
+        def fake_legacy_ann(_cfg, payload, retry_autostart=True, timeout=20, client=None):
+            leg_calls.append(dict(payload))
+            if payload["action"] == "click_uia":
+                return {"ok": False, "error": "Unknown action: click_uia"}
+            if payload["action"] == "uia":
+                return {"ok": True, "elements": [{"role": "Button", "name": "Save", "center": [50, 60]}]}
+            return {"ok": True, "action": "click"}
+
+        with mock.patch.object(self.cli, "send_request", side_effect=fake_legacy_ann):
+            r_leg_ann = self.cli.execute_click_uia(
+                cfg_local, "Save", want_shot=True, shot_annotate=True, annotate_max=64
+            )
+        self.assertTrue(r_leg_ann["ok"])
+        self.assertEqual(leg_calls[-1]["action"], "click")
+        self.assertEqual(leg_calls[-1]["annotate_max"], 64)
+
 
 if __name__ == "__main__":
     unittest.main()

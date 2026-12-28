@@ -43,7 +43,7 @@ def _configure_utf8_stdio() -> None:
 
 
 def reply(obj: dict) -> None:
-    line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
+    line = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     with _REPLY_LOCK:
         sys.stdout.write(line)
         sys.stdout.flush()

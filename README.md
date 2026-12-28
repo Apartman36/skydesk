@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Apartman36/win-ssh-gui/badge)](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
 
-Control one or many Windows 10/11 desktops in parallel (locally or over SSH) from a single MCP server. Single `109.5 KB` (`112,128` B) C# bridge compiled from 7 modular `windows/*.cs` files with built-in Windows .NET 4.x `csc.exe`, `0` third-party pip dependencies (Python 3.9+), `0` Windows Defender threats, fresh idle bridge RAM `30.2 MB` WS / `20.7 MB` Private, hardware (`Ctrl+Alt+Pause`) + mouse (`>40 px`) kill-switch, and zero telemetry.
+Control one or many Windows 10/11 desktops in parallel (locally or over SSH) from a single MCP server. Single `112.5 KB` (`115,200` B) C# bridge compiled from 7 modular `windows/*.cs` files with built-in Windows .NET 4.x `csc.exe`, `0` third-party pip dependencies (Python 3.9+), `0` Windows Defender threats, fresh idle bridge RAM `30.2 MB` WS / `20.7 MB` Private, hardware (`Ctrl+Alt+Pause`) + mouse (`>40 px`) kill-switch, and zero telemetry.
 
 ![Live Windows 11 demo: win-ssh-gui clicking, typing, dragging, scrolling, and annotating Set-of-Marks](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/demo-live-v3.gif)
 
@@ -18,7 +18,7 @@ claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --a
 
 ## v5.0.0 Benchmarks: SSH vs Local Transport & 13-Model Arena
 
-Measured live on the same Windows 11 desktop (`Ryzen 7 8700F`, `32 GB` RAM, `RTX 5060 Ti 16 GB`, `2560x1440`, `ru-RU` keyboard layout) comparing `v4.0.0` (`ae986f9`, `85.5 KB`) vs `v5.0.0` (`7986b28`, `109.5 KB`, `0` warnings, `0` Defender threats on `MpCmdRun` sig `1.467.201.0`):
+Measured live on the same Windows 11 desktop (`Ryzen 7 8700F`, `32 GB` RAM, `RTX 5060 Ti 16 GB`, `2560x1440`, `ru-RU` keyboard layout) comparing `v4.0.0` (`ae986f9`, `85.5 KB`) vs `v5.0.0` (`112.5 KB` final RC, `0` warnings; `0` Defender threats on `7986b28` `MpCmdRun` sig `1.467.201.0`):
 
 ### SSH Linux->Win vs Local Windows Transport (`v5.0.0`, p50 / p95)
 
@@ -30,7 +30,7 @@ Measured live on the same Windows 11 desktop (`Ryzen 7 8700F`, `32 GB` RAM, `RTX
 | `uia` fresh (7x, 40 elems) | `81.63` -> **`65.45 ms`** (`-19.8%`) | `20.62` -> `20.95 ms` (`+1.6%`) | **`3.1x` faster** |
 | `uia` cached (`ttl=5s`, 10x) | `51.79` -> **`46.61 ms`** (`-10.0%`) | `6.00` -> `6.33 ms` (`+5.5%`) | **`7.4x` faster** |
 | `type` 30c Unicode+Emoji (5x) | `653.48` -> **`644.51 ms`** (`100%`) | `606.33` -> **`605.37 ms`** (`100%`) | `1.1x` |
-| Peak Private RAM (Layer 1 suite) | `133.94 MB` -> **`105.44 MB`** (**`-21.3%`**) | Fresh idle: `30.2 MB` WS / `20.7 MB` Private | `0` Defender threats |
+| Fresh Idle Bridge RAM & Hygiene | `30.2 MB` WS / `20.7 MB` Private (fresh `v5`) | Zero-LOH 64 KB streaming hash + 4x BGR diff grid | `0` Defender threats |
 
 ![win-ssh-gui v4.0.0 vs v5.0.0 transport latency, peak memory, and 7/7 live feature smoke verification](docs/assets/chart-v4-vs-v5-transport.png)
 
@@ -52,9 +52,9 @@ Every model ran 3 real Windows 11 tasks (`T2` WinUI3 Notepad Unicode, `T4` Chrom
 
 | Metric (Win11 `2560x1440`, p50) | **`win-ssh-gui`** (`v5.0.0` / `v4.0.0` H2H) | `Windows-MCP 0.9.1` | `DeskDive 0.4.2` | `computer-control-mcp 0.3.18` |
 | :--- | :--- | :--- | :--- | :--- |
-| **Disk / Binary / Deps** | **0.67 MB** / **109.5 KB** `.exe` (`v5`) / **0 pip deps** | 159.6 MB (+124.1 MB Py 3.14*) / 82 deps | 14.92 MB Rust `.exe` / **0 deps** | 325.5 MB / 75 deps |
+| **Disk / Binary / Deps** | **0.67 MB** / **112.5 KB** `.exe` (`v5`) / **0 pip deps** | 159.6 MB (+124.1 MB Py 3.14*) / 82 deps | 14.92 MB Rust `.exe` / **0 deps** | 325.5 MB / 75 deps |
 | **Cold start (`tools/list`)** | `54.1 ms` (`v5` local) / `94.3 ms` (`v4` H2H) | 1,635.4 ms | **28.7 ms** (Rust) | 1,217.6 ms |
-| **MCP context tax (`v5.0.0`)** | **`~1,833 tok`** (`realtime`, 6) / `~2,071` (`core`, 7) / `~4,010` (`full`, 14) | ~7,428 tok (21 tools) | ~3,314 tok (6 tools) | ~3,405 tok (16 tools) |
+| **MCP context tax (`v5.0.0`)** | **`~1,756 tok`** (`realtime`, 6) / `~1,972` (`core`, 7) / `~3,829` (`full`, 14) | ~7,428 tok (21 tools) | ~3,314 tok (6 tools) | ~3,405 tok (16 tools) |
 | **Idle RAM (RSS / Private)** | Bridge 24.5-30.2 / 19.6-20.7 MB | 155.7 / 120.5 MB | **12.5 / 3.6 MB** (`exe`, tree **20.0 / 4.9**) | 168.1 / 605.1 MB |
 | **Active RAM (RSS / Private)** | Bridge 76.1 / **45.7 MB** (tree 115.4 / 63.1 MB) | 226.8 / 670.9 MB | **84.6** / 61.9 MB (`exe`, tree **92.2** / **63.1**) | 206.7 / 612.2 MB (OCR: 655.7) |
 | **UIA text snapshot** | **20.9-29.9 ms** fresh / **1.3-6.3 ms** cached (`CUIAutomation8`) | 127.8 ms | N/A (vision-only) | N/A (RapidOCR 3,213 ms) |
@@ -70,7 +70,7 @@ Every model ran 3 real Windows 11 tasks (`T2` WinUI3 Notepad Unicode, `T4` Chrom
 
 - **No admin/UAC windows by design (UIPI):** runs at Medium Integrity (`target_elevated` error on elevated windows like Task Manager, `regedit`, or UAC prompts) so a prompt-injected agent cannot silently elevate privileges.
 - **Corporate EDR / Defender:** compiling an unsigned `.exe` on the fly with `csc.exe` in `%LOCALAPPDATA%` that calls `SendInput` and captures screenshots can trigger strict enterprise EDR policies (Windows Defender `MpCmdRun` with RTP enabled scans `v5.0.0` at `0` threats, sig `1.467.201.0`, though managed corporate EDR may still restrict dynamic `csc.exe`); designed for personal workstations, dev machines, and VMs.
-- **Cold start vs Rust:** native Rust tools like `DeskDive` start faster (`28.7 ms` vs `54.1 ms` local `v5`) and use less idle RAM (`12.5 MB` vs `30.2 MB` fresh bridge), while `win-ssh-gui` trades ~25 ms startup for zero Rust toolchain, SSH Session 0 bypass, parallel multi-target MCP, native UIA patterns + caching/diffs, and a smaller MCP schema (`~1,833` tokens in `--profile realtime`, `~2,071` in `--profile core`).
+- **Cold start vs Rust:** native Rust tools like `DeskDive` start faster (`28.7 ms` vs `54.1 ms` local `v5`) and use less idle RAM (`12.5 MB` vs `30.2 MB` fresh bridge), while `win-ssh-gui` trades ~25 ms startup for zero Rust toolchain, SSH Session 0 bypass, parallel multi-target MCP, native UIA patterns + caching/diffs, and a smaller MCP schema (`~1,756` tokens in `--profile realtime`, `~1,972` in `--profile core`).
 - **Requires unlocked desktop session:** standard Windows desktop automation limitation (`OpenInputDesktop` detects `LogonUI` lock screens cleanly in `<0.02 ms`).
 
 ## Architecture & Core Design
@@ -86,14 +86,14 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS Agent (SSH mode)
                              |
                              v
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited)
-                - 109.5 KB windowless C# .exe (csc.exe /warn:4 /warnaserror, 0 WPF deps)
+                - 112.5 KB windowless C# .exe (csc.exe /warn:4 /warnaserror, 0 WPF deps)
                 - PER_MONITOR_AWARE_V2 + CUIAutomation8 patterns + 32bpp DIB/PrintWindow + SendInput
                 - Hardware (Ctrl+Alt+Pause) + mouse (>40 px) kill-switch -> fail-closed user_interrupted
 ```
 
-- **Auditable modular C# bridge:** 7 focused C# 5 source files (`windows/*.cs`) compile locally via built-in `.NET Framework 4.x csc.exe` (`/warn:4 /warnaserror /optimize`, x64/x86/ARM64, no WPF, no NuGet, no downloaded binaries) into a single `109.5 KB` (`112,128` B) `.exe`.
+- **Auditable modular C# bridge:** 7 focused C# 5 source files (`windows/*.cs`) compile locally via built-in `.NET Framework 4.x csc.exe` (`/warn:4 /warnaserror /optimize`, x64/x86/ARM64, no WPF, no NuGet, no downloaded binaries) into a single `112.5 KB` (`115,200` B) `.exe`.
 - **Local TCP & Remote SSH transports:** `--local` connects over persistent `TCP_NODELAY` loopback (`0.59 ms` p50 ping); SSH mode tunnels `ssh -W 127.0.0.1:18799` across OpenSSH Session 0 Isolation behind NAT/reverse-SSH (with automatic `/tmp` `ControlPath` fallback under `UNIX_PATH_MAX`).
-- **Compact MCP schema, parallel dispatch & profiles:** 14 tools in `16,040` chars (~4.01K tokens), `--profile core` for 7 essential tools in `8,284` chars (~2.07K tokens), or `--profile realtime` for 6 low-latency tools in `7,332` chars (~1.83K tokens, `wait_ms=0`, sticky `--region` ROI, `--if-changed-from auto`, `diff_bbox=true`). Supports bounded concurrent per-target dispatch, `coord_space="shot"`, sticky `active_window` inheritance on `want_shot`, opt-in `win_gui_uia` snapshot caching (`cache_ttl_ms`), structural diffs (`diff_only`), repetitive `ListItem`/`DataItem` deduplication, compact Set-of-Marks JSON, and opt-in `--recipes`.
+- **Compact MCP schema, parallel dispatch & profiles:** 14 tools in `15,316` chars (~3.83K tokens, lighter than `v4.0.0`), `--profile core` for 7 essential tools in `7,887` chars (~1.97K tokens), or `--profile realtime` for 6 low-latency tools in `7,024` chars (~1.76K tokens, `wait_ms=0`, sticky `--region` ROI, `--if-changed-from auto`, `diff_bbox=true`). Supports bounded concurrent per-target dispatch, `coord_space="shot"`, sticky `active_window` inheritance on `want_shot`, opt-in `win_gui_uia` snapshot caching (`cache_ttl_ms` validated via `mutation_seq` + `active_window`), structural diffs (`diff_only`), repetitive `ListItem`/`DataItem` deduplication, compact Set-of-Marks JSON, opt-in `--human` schema exposure, and opt-in `--recipes`.
 - **Native capture & `CUIAutomation8`:** 32bpp `CreateDIBSection` + `StretchBlt(HALFTONE)` (`+0` GDI/USER/Handle/Thread leaks over 50-op stress burst), `PrintWindow` occluded capture with `<0.02 ms` `blank_frame` detection, `diff_bbox` changed-region bounds, `redact_passwords` masking, full-frame BGR `frame_hash` (`--if-changed-from`), native COM control patterns (`invoke`/`toggle`/`expand`/`select`) with click fallback, Chromium/Edge/Electron lazy AXTree warm-up, `IsPassword` redaction, and `GetGUIThreadInfo` caret/menu state.
 - **Input, waits & guardrails:** unified hardware (`Ctrl+Alt+Pause`) + physical mouse (`>40 px`) kill-switch, automatic EN-US layout switching (`ensure_en_layout`) for chord hotkeys on non-Latin layouts, `SetWinEventHook` event-driven `wait_for` with `stable_frames`, structured selectors (`process`, `title_regex`, `exclude_title`, `exclude_process`, `hwnd`), `strict_window_bounds`, `batch(pace_ms=150)` for React/DOM apps, optional `preserve_user_focus`, opt-in biomechanical human-like input (`--human off|subtle|natural|casual`, default `off`; Sigma-Lognormal velocity + Meyer correction + 8-12 Hz OU tremor; see [`docs/HUMAN_INPUT.md`](docs/HUMAN_INPUT.md)), adaptive `SendInput`, clipboard `--paste` without `Win+V`/Cloud history, `IsHungAppWindow` (`target_hung`), `expect_process`/`expect_pid`/`expect_hwnd`, `clipboard_private` refusal, and `--read-only` / `--disable-tools` / `--require-active-console`.
 - **Auth & secret hygiene:** binds strictly to `127.0.0.1` (`ExclusiveAddressUse`) with a 192-bit CSPRNG token (owner+SYSTEM NTFS ACL, symlink/junction refusal), v2 mutual HMAC-SHA256 by default, UUID4 `req_id` replay deduplication, and `--text-file <path|->` to keep secrets out of `argv`.
@@ -252,7 +252,7 @@ Reproduce MCP context token tax, cold start, RSS RAM, and schema checks with [`m
 uvx mcp-ctx compare -- "uvx --from win-ssh-gui win-ssh-gui-mcp --local --profile core" "uvx --from win-ssh-gui win-ssh-gui-mcp --local"
 ```
 
-![win-ssh-gui v1.0 to v5.0.0 release evolution: 3 MCP profiles, 109.5 KB binary, 194 tests](docs/assets/chart-v5-evolution.png)
+![win-ssh-gui v1.0 to v5.0.0 release evolution: 3 MCP profiles, 112.5 KB binary, 200 tests](docs/assets/chart-v5-evolution.png)
 
 ## Community Extensions
 
@@ -268,7 +268,7 @@ uvx mcp-ctx compare -- "uvx --from win-ssh-gui win-ssh-gui-mcp --local --profile
 - **OpenSSF Scorecard:** 8.1/10 (12 checks at 10/10) via [Scorecard Viewer](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
 - **Release provenance:** keyless Sigstore + SLSA v1.0 attestations on GitHub Releases
 - **Continuous fuzzing:** ClusterFuzzLite + Atheris (10/10)
-- **Test suite:** `194/194` unit + static C# audit tests, `5/5` deterministic Layer 1 + `7/7` live `v5.0.0` feature smoke checks, `63/63` Windows `--local` state-oracle E2E checks, and `0` Windows Defender threats (`MpCmdRun` sig `1.467.201.0`)
+- **Test suite:** `200/200` unit + static C# audit tests, `5/5` deterministic Layer 1 + `7/7` live `v5.0.0` feature smoke checks, `63/63` Windows `--local` state-oracle E2E checks, and `0` Windows Defender threats (`MpCmdRun` sig `1.467.201.0`)
 - **MCP listings:** [Official MCP Registry (`io.github.Apartman36/win-ssh-gui`)](https://registry.modelcontextprotocol.io) | [Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui) | [TensorBlock MCP Index](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
 
 Full threat model, NTFS ACLs, v2-only HMAC, and UIPI/UAC boundaries: [`docs/SECURITY.md`](docs/SECURITY.md).

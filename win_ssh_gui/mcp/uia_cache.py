@@ -56,6 +56,24 @@ def _extract_active_window(resp: dict) -> str:
     return str(raw or "").strip()
 
 
+def _has_active_window_field(resp: dict) -> bool:
+    if not isinstance(resp, dict):
+        return False
+    if "active_window" in resp:
+        return True
+    scr = resp.get("screen")
+    return isinstance(scr, dict) and "active_window" in scr
+
+
+def _extract_mutation_seq(resp: dict):
+    if not isinstance(resp, dict):
+        return None
+    raw = resp.get("mutation_seq")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return None
+
+
 def _compact_node(el) -> dict:
     if not isinstance(el, dict):
         return {}
@@ -283,9 +301,34 @@ class UiaSnapshotCache:
 
         cached_win = str(entry.get("active_window") or "").strip()
         ping_win = _extract_active_window(ping_resp)
-        if cached_win and ping_win and cached_win != ping_win:
+        if _has_active_window_field(ping_resp) and cached_win != ping_win:
             return False
 
+        cached_seq = entry.get("mutation_seq")
+        ping_seq = _extract_mutation_seq(ping_resp)
+        if cached_seq is not None and ping_seq is not None and cached_seq != ping_seq:
+            return False
+
+        return True
+
+    @staticmethod
+    def is_diff_baseline_compatible(baseline: dict, resp: dict, *, depth=None, max_nodes=None) -> bool:
+        if not isinstance(baseline, dict) or not isinstance(resp, dict):
+            return False
+        b_hwnd = baseline.get("active_hwnd")
+        r_hwnd = _extract_active_hwnd(resp)
+        if (b_hwnd is not None or r_hwnd is not None) and b_hwnd != r_hwnd:
+            return False
+        b_lh = str(baseline.get("layout_hash") or "").strip()
+        r_lh = _extract_layout_hash(resp)
+        if (b_lh or r_lh) and b_lh.lower() != r_lh.lower():
+            return False
+        b_depth = baseline.get("depth")
+        if b_depth is not None and depth is not None and int(b_depth) != int(depth):
+            return False
+        b_max = baseline.get("max_nodes")
+        if b_max is not None and max_nodes is not None and int(b_max) != int(max_nodes):
+            return False
         return True
 
     @staticmethod
@@ -302,12 +345,16 @@ class UiaSnapshotCache:
         *,
         target_name=None,
         selector_key: str = DEFAULT_SELECTOR_KEY,
+        depth=None,
+        max_nodes=None,
     ) -> None:
         if not isinstance(resp, dict) or not resp.get("ok"):
             return
         now = self._clock()
         tkey = _norm_target(target_name)
         skey = str(selector_key or DEFAULT_SELECTOR_KEY)
+        eff_depth = int(depth) if depth is not None else (int(cache_key[2]) if isinstance(cache_key, tuple) and len(cache_key) >= 4 else None)
+        eff_max = int(max_nodes) if max_nodes is not None else (int(cache_key[3]) if isinstance(cache_key, tuple) and len(cache_key) >= 4 else None)
         elements = [el for el in (resp.get("elements") or ()) if isinstance(el, dict)]
         entry = {
             "stored_at": now,
@@ -316,6 +363,9 @@ class UiaSnapshotCache:
             "layout_hash": _extract_layout_hash(resp),
             "active_hwnd": _extract_active_hwnd(resp),
             "active_window": _extract_active_window(resp),
+            "mutation_seq": _extract_mutation_seq(resp),
+            "depth": eff_depth,
+            "max_nodes": eff_max,
             "target_key": tkey,
             "selector_key": skey,
         }
@@ -332,6 +382,9 @@ class UiaSnapshotCache:
                 "layout_hash": entry["layout_hash"],
                 "active_hwnd": entry["active_hwnd"],
                 "active_window": entry["active_window"],
+                "mutation_seq": entry["mutation_seq"],
+                "depth": eff_depth,
+                "max_nodes": eff_max,
             }
             self._diff_baselines.move_to_end(diff_key)
             while len(self._diff_baselines) > self._max_entries:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v4.0.0 - Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v5.0.0 - Lightweight native Windows GUI automation (local or over SSH).
 
-Zero-dependency Python 3 client that speaks newline-delimited JSON to a <100 KB
+Zero-dependency Python 3 client that speaks newline-delimited JSON to a 112.5 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
 interactive session — either directly over loopback TCP (`--local`, zero SSH)
 or tunneled over persistent `ssh -W 127.0.0.1:<gui_port>` with OpenSSH ControlMaster.
@@ -780,10 +780,7 @@ class _PipeStreamReader:
                 self._q.put(None, timeout=0.1)
                 return
             except queue.Full:
-                try:
-                    self._q.get_nowait()
-                except queue.Empty:
-                    pass
+                continue
 
     def is_alive(self) -> bool:
         return self._thread.is_alive()
@@ -1409,7 +1406,7 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
     except UnauthorizedError:
         if retry_autostart:
             return send_request_local(cfg, payload, **retry_kw)
-        return {"ok": False, "error": "Unauthorized"}
+        return {"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}
     except (socket.timeout, TimeoutError):
         return {"ok": False, "error_code": "read_timeout", "error": f"Request timed out after {timeout}s"}
     except ValueError as exc:
@@ -1479,7 +1476,7 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
             except Exception as fexc:
                 return {"ok": False, "error": str(fexc)}
             return send_request(cfg, payload, **retry_kw)
-        return {"ok": False, "error": "Unauthorized"}
+        return {"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}
     except (socket.timeout, TimeoutError, subprocess.TimeoutExpired):
         return {"ok": False, "error_code": "read_timeout", "error": f"Request timed out after {timeout}s"}
     except ValueError as exc:
@@ -2023,14 +2020,16 @@ def add_guard_args(subparser: argparse.ArgumentParser) -> None:
     )
 
 
-def add_expect_target_args(subparser: argparse.ArgumentParser) -> None:
+def add_expect_target_args(subparser: argparse.ArgumentParser, *, with_bounds: bool = True, with_en_layout: bool = True) -> None:
     subparser.add_argument("--expect-process", default="", help="Fail closed (wrong_target) if target window process does not match")
     subparser.add_argument("--expect-pid", type=int, default=0, help="Fail closed (wrong_target) if target window PID does not match")
     subparser.add_argument("--expect-hwnd", type=int, default=0, help="Fail closed (wrong_target) if target window HWND does not match")
-    subparser.add_argument("--strict-window-bounds", dest="strict_window_bounds", action="store_true", default=None, help="Enforce point inside target window visible DWM rect")
-    subparser.add_argument("--no-strict-window-bounds", dest="strict_window_bounds", action="store_false", default=argparse.SUPPRESS, help="Disable strict window bounds check when expect_* is set")
-    subparser.add_argument("--ensure-en-layout", dest="ensure_en_layout", action="store_true", default=None, help="Temporarily switch to EN-US layout for chord hotkeys and restore")
-    subparser.add_argument("--no-ensure-en-layout", dest="ensure_en_layout", action="store_false", default=argparse.SUPPRESS, help="Disable temporary EN-US layout switch for hotkeys")
+    if with_bounds:
+        subparser.add_argument("--strict-window-bounds", dest="strict_window_bounds", action="store_true", default=None, help="Enforce point inside target window visible DWM rect")
+        subparser.add_argument("--no-strict-window-bounds", dest="strict_window_bounds", action="store_false", default=argparse.SUPPRESS, help="Disable strict window bounds check when expect_* is set")
+    if with_en_layout:
+        subparser.add_argument("--ensure-en-layout", dest="ensure_en_layout", action="store_true", default=None, help="Temporarily switch to EN-US layout for chord hotkeys and restore")
+        subparser.add_argument("--no-ensure-en-layout", dest="ensure_en_layout", action="store_false", default=argparse.SUPPRESS, help="Disable temporary EN-US layout switch for hotkeys")
     subparser.add_argument("--preserve-user-focus", action="store_true", help="Restore prior foreground window after mutating action completes")
 
 
@@ -2092,6 +2091,7 @@ def add_post_shot_args(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument("--quality", type=int, default=82, help="JPEG quality for post-action screenshot")
     subparser.add_argument("--max-width", type=int, default=0, help="Downscale post-action screenshot to max width in px")
     subparser.add_argument("--shot-annotate", action="store_true", help="Overlay Set-of-Marks UIA badges on post-action screenshot")
+    subparser.add_argument("--annotate-max", type=int, default=0, help="Max UIA elements to annotate on post-action screenshot (1..300)")
     subparser.add_argument("--shot-region", default="", help="Optional physical rect 'x,y,width,height' for post-action screenshot")
     subparser.add_argument("--redact-passwords", dest="redact_passwords", action="store_true", default=None, help="Mask IsPassword/ES_PASSWORD controls on post-action screenshot")
     subparser.add_argument("--no-redact-passwords", dest="redact_passwords", action="store_false", default=argparse.SUPPRESS, help="Disable auto password masking on annotated post-action screenshot")
@@ -2108,6 +2108,9 @@ def apply_post_shot_fields(payload: dict, args, fmt: str) -> None:
             payload["max_width"] = int(args.max_width)
         if getattr(args, "shot_annotate", False):
             payload["annotate"] = True
+            annot_max = int(getattr(args, "annotate_max", 0) or 0)
+            if annot_max > 0:
+                payload["annotate_max"] = annot_max
         shot_reg = str(getattr(args, "shot_region", "") or "").strip()
         if shot_reg:
             payload["shot_region"] = parse_rect_arg(shot_reg, "shot-region")
@@ -2167,6 +2170,7 @@ def execute_click_uia(
     max_width: int = 0,
     shot_active_window: bool = False,
     shot_annotate: bool = False,
+    annotate_max=None,
     shot_region=None,
     diff_bbox: bool = False,
     redact_passwords=None,
@@ -2275,6 +2279,10 @@ def execute_click_uia(
             payload["shot_active_window"] = True
         if shot_annotate:
             payload["annotate"] = True
+            if annotate_max is not None and int(annotate_max) > 0:
+                if int(annotate_max) > 300:
+                    return {"ok": False, "action": "click_uia", "error_code": "invalid_argument", "error": "annotate_max must be between 1 and 300"}
+                payload["annotate_max"] = int(annotate_max)
         if parsed_shot_region is not None:
             payload["shot_region"] = parsed_shot_region
         if diff_bbox:
@@ -2361,6 +2369,8 @@ def execute_click_uia(
                 click_payload["shot_active_window"] = True
             if shot_annotate:
                 click_payload["annotate"] = True
+                if annotate_max is not None and int(annotate_max) > 0:
+                    click_payload["annotate_max"] = int(annotate_max)
             if parsed_shot_region is not None:
                 click_payload["shot_region"] = parsed_shot_region
             if diff_bbox:
@@ -2487,7 +2497,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_click.add_argument("--right", action="store_true")
     p_click.add_argument("--double", action="store_true")
     p_click.add_argument("--middle", action="store_true", help="Middle mouse button click")
-    add_expect_target_args(p_click)
+    add_expect_target_args(p_click, with_en_layout=False)
     p_click.add_argument("--wait-ms", type=int, default=350)
     add_post_shot_args(p_click)
     add_guard_args(p_click)
@@ -2499,7 +2509,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cuia.add_argument("--right", action="store_true")
     p_cuia.add_argument("--double", action="store_true")
     p_cuia.add_argument("--middle", action="store_true", help="Middle mouse button click")
-    add_expect_target_args(p_cuia)
+    add_expect_target_args(p_cuia, with_en_layout=False)
     p_cuia.add_argument("--wait-ms", type=int, default=350)
     p_cuia.add_argument("--max", type=int, default=120)
     p_cuia.add_argument("--depth", type=int, default=14)
@@ -2515,7 +2525,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_drag.add_argument("--steps", type=int, default=12)
     p_drag.add_argument("--step-ms", type=int, default=15)
     p_drag.add_argument("--right", action="store_true")
-    add_expect_target_args(p_drag)
+    add_expect_target_args(p_drag, with_en_layout=False)
     p_drag.add_argument("--wait-ms", type=int, default=250)
     add_post_shot_args(p_drag)
     add_guard_args(p_drag)
@@ -2525,7 +2535,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scroll.add_argument("y", type=int)
     p_scroll.add_argument("delta", nargs="?", type=int, default=None, help="Vertical wheel delta (positive=up, negative=down)")
     p_scroll.add_argument("--delta-x", type=int, default=0, help="Horizontal wheel delta (positive=right, negative=left)")
-    add_expect_target_args(p_scroll)
+    add_expect_target_args(p_scroll, with_en_layout=False)
     p_scroll.add_argument("--wait-ms", type=int, default=300)
     add_post_shot_args(p_scroll)
     add_guard_args(p_scroll)
@@ -2546,7 +2556,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_key = sub.add_parser("key", parents=[shared], help="Press key or hotkey combo (e.g. Esc, Enter, Ctrl+K)")
     p_key.add_argument("combo")
-    add_expect_target_args(p_key)
+    add_expect_target_args(p_key, with_bounds=False)
     p_key.add_argument("--wait-ms", type=int, default=200)
     add_post_shot_args(p_key)
     add_guard_args(p_key)
@@ -2781,6 +2791,7 @@ def main(argv=None) -> int:
             quality=args.quality,
             max_width=args.max_width,
             shot_annotate=args.shot_annotate,
+            annotate_max=(args.annotate_max if getattr(args, "annotate_max", 0) > 0 else None),
             shot_region=getattr(args, "shot_region", ""),
             diff_bbox=getattr(args, "diff_bbox", False),
             redact_passwords=getattr(args, "redact_passwords", None),

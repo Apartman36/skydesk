@@ -990,9 +990,10 @@ class TestCSharpV20Audit(unittest.TestCase):
             "IUIAutomationTogglePattern", "94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70",
             "IUIAutomationExpandCollapsePattern", "619be086-1f4e-4ee4-bafa-210128738730",
             "IUIAutomationSelectionItemPattern", "a8efa66a-0fda-421a-9194-38021f3578ea",
-            "TryExecuteElementPattern(IUIAutomationElement el, string patName, out bool attempted, out int hr)",
+            "TryMarkPatternAttempted(UiaWalkJob job, Stopwatch uiaSw, Dictionary<string, object> matchedEntry)",
+            "TryExecuteElementPattern(UiaWalkJob job, Stopwatch uiaSw, IUIAutomationElement el, string patName, Dictionary<string, object> matchedEntry, out bool attempted, out int hr)",
             "PatAttempted", "PatHr", "PatAbortCode", "AcquireInputLock", "PwdOnly",
-            "Monitor.Enter(_inputLock, ref patLockTaken)",
+            "Monitor.TryEnter(_inputLock, remMs, ref patLockTaken)",
             "Win32.GetForegroundWindow() != job.Hwnd",
             "ReleaseComSafe(raw);",
             "RawDepth", "isThinWrapper", "visited < 1200", "SawDocument", "InsideDocCount",
@@ -1042,6 +1043,70 @@ class TestCSharpV20Audit(unittest.TestCase):
             txt = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
             self.assertNotIn("antigravity-cli/mcp_config.json", txt)
             self.assertNotIn("antigravity-cli\\mcp_config.json", txt)
+
+    def test_v500_swarm_audit_p0_p1_p2_and_ram_diet_invariants(self):
+        cap_src = (REPO_ROOT / "windows" / "CaptureAndSoM.cs").read_text(encoding="utf-8")
+        uia_src = (REPO_ROOT / "windows" / "UiaTree.cs").read_text(encoding="utf-8")
+        prog_src = (REPO_ROOT / "windows" / "Program.cs").read_text(encoding="utf-8")
+        proto_src = (REPO_ROOT / "windows" / "ProtocolAuth.cs").read_text(encoding="utf-8")
+        win_src = (REPO_ROOT / "windows" / "WindowManager.cs").read_text(encoding="utf-8")
+        input_src = (REPO_ROOT / "windows" / "InputSend.cs").read_text(encoding="utf-8")
+
+        # P0-1: bounded TryEnter on _inputLock (no unbounded Monitor.Enter), PatAttempted set BEFORE COM invoke, timed-out pattern walk returns wait_timeout without fallback click
+        self.assertNotIn("Monitor.Enter(_inputLock", uia_src)
+        self.assertIn("Monitor.TryEnter(_inputLock, remMs, ref patLockTaken)", uia_src)
+        self.assertIn("if (!patLockTaken || IsUiaExpired(job, uiaSw))", uia_src)
+        self.assertIn("if (p == null || !TryMarkPatternAttempted(job, uiaSw, matchedEntry)) return false;", uia_src)
+        self.assertIn("if (patEx != null && cTimed)", prog_src)
+        self.assertIn('Fail(resp, "wait_timeout", "UIA pattern walk timed out (fallback skipped)");', prog_src)
+
+        # P1-1: CollectFastWin32PasswordRects called AFTER GetUiaElements in redactPasswords-only path
+        m_red = re.search(r"else if \(redactPasswords\)\s*\{.*?pwdRects = pwdEx\.PwdRects;\s*\}", cap_src, re.DOTALL)
+        self.assertIsNotNone(m_red)
+        red_blk = m_red.group(0)
+        self.assertLess(red_blk.index("GetUiaElements("), red_blk.index("CollectFastWin32PasswordRects("))
+
+        # P1-2: strict ReqInt/ReqLong/ParseOptionalNonNegInt/Long across ProtocolAuth, WindowManager, and Program
+        for tok in ("ReqLong(", "ParseOptionalNonNegInt(", "ParseOptionalNonNegLong("):
+            self.assertIn(tok, proto_src)
+        self.assertIn("ParseOptionalNonNegInt(req, \"expect_pid\")", win_src)
+        self.assertIn("ParseOptionalNonNegLong(req, \"expect_hwnd\")", win_src)
+        self.assertIn("ParseOptionalNonNegLong(req, \"hwnd\")", win_src)
+        self.assertIn('!ReqInt(req, "x", out clickX) || !ReqInt(req, "y", out clickY)', prog_src)
+        self.assertIn('!ReqInt(req, "x", out scrollX) || !ReqInt(req, "y", out scrollY)', prog_src)
+
+        # P1-5: active_window + mutation_seq in ping & uia, incremented on mutations
+        for tok in ("_mutationSeq", 'resp["active_window"] = Win32.GetWindowTitle(fg);', 'resp["mutation_seq"] = Interlocked.Read(ref _mutationSeq);',
+                    'resp["mutation_seq"] = uiaMutSeq;', "Interlocked.Increment(ref _mutationSeq);"):
+            self.assertIn(tok, prog_src)
+
+        # Block B Item 9: RAM diet (no DibSurface.HashBuf, streaming 64KB _scanBuf, Marshal.ReadInt32, 4x BGR diff grid, _winSurface disposed in finally, skip large read-only _reqDedup, if_changed_from before UIA, window+region crop, Stride*h overflow guard)
+        self.assertNotIn("HashBuf", cap_src)
+        for tok in (
+            "(long)w * 4L * h > int.MaxValue",
+            "private static byte[] _scanBuf;",
+            "Marshal.ReadInt32(surf.Bits,",
+            "int step = (w >= 16 && h >= 16) ? 4 : 1;",
+            "out bool hadPrev",
+            'if (hadPrev) resp["diff_changed_ratio"] = diffRatio;',
+            "_winSurface.Dispose();",
+            "if (!string.IsNullOrEmpty(ifChangedFrom) && (annotate || redactPasswords))",
+            "Rectangle crop = Rectangle.Intersect(winRect, region.Value);",
+            'req.ContainsKey("shot_max_width")',
+        ):
+            self.assertIn(tok, cap_src)
+        self.assertIn("if (!IsMutatingAction(action) && rawJsonToWrite.Length * 2 > 65536)", prog_src)
+        self.assertIn("_reqDedup.Abort(dedupEntry);", prog_src)
+
+        # Block B Item 10: BatchShotKeys clearing stale shot fields + annotated in BatchCopyKeys + clipboard restore retry
+        self.assertIn("BatchShotKeys", prog_src)
+        self.assertIn('"annotated"', prog_src)
+        self.assertIn("foreach (string sk in BatchShotKeys) resp.Remove(sk);", prog_src)
+        self.assertIn("catch (ExternalException) { if (tries < 2) Thread.Sleep(20); }", input_src)
+
+        # Block B Item 11: Erroneous -21.3% Peak Private RAM claim removed from docs
+        for doc_rel in ("README.md", "docs/BENCHMARKS.md", "CHANGELOG.md"):
+            self.assertNotIn("-21.3%", (REPO_ROOT / doc_rel).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

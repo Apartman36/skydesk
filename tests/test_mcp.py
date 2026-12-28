@@ -617,7 +617,7 @@ class TestMcpServerV20(unittest.TestCase):
             dlen = len(t["description"])
             self.assertTrue(40 <= dlen <= 240, f"{t['name']} description length {dlen} out of range")
         self.assertEqual(tools_by_name["win_gui_uia"]["inputSchema"]["properties"]["max"]["maximum"], 300)
-        self.assertEqual(tools_by_name["win_gui_uia"]["inputSchema"]["properties"]["depth"]["maximum"], 16)
+        self.assertEqual(tools_by_name["win_gui_uia"]["inputSchema"]["properties"]["depth"]["maximum"], 24)
         self.assertEqual(tools_by_name["win_gui_shot"]["inputSchema"]["properties"]["quality"]["maximum"], 100)
         self.assertIn("Button", tools_by_name["win_gui_click_uia"]["inputSchema"]["properties"]["role"]["enum"])
         self.assertIn("Edit", tools_by_name["win_gui_wait_for"]["inputSchema"]["properties"]["role"]["enum"])
@@ -1400,20 +1400,20 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertEqual(len(tools_full), 14)
         self.assertEqual(tools_full, self.mcp.TOOLS)
         full_chars = len(json.dumps(tools_full, separators=(",", ":"))) + len(instr_full)
-        self.assertEqual(full_chars, 16040)
+        self.assertEqual(full_chars, 15316)
         for t in tools_full:
             self.assertNotIn("target", t["inputSchema"].get("properties", {}))
             self.assertNotEqual(t["name"], "win_gui_targets")
         # Calling win_gui_targets when --targets is off fails with JSON-RPC -32602
         self.assertEqual(lines_full[2]["error"]["code"], -32602)
 
-        # Core profile also byte-identical without --targets (8,284 chars)
+        # Core profile also byte-identical without --targets (7,887 chars)
         p_core = subprocess.run([sys.executable, str(MCP_PATH), "--profile", "core"], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
         lines_core = [json.loads(l) for l in p_core.stdout.strip().splitlines()]
         tools_core = lines_core[1]["result"]["tools"]
         core_chars = len(json.dumps(tools_core, separators=(",", ":"))) + len(lines_core[0]["result"]["instructions"])
         self.assertEqual(len(tools_core), 7)
-        self.assertEqual(core_chars, 8284)
+        self.assertEqual(core_chars, 7887)
 
         # Explicitly passing target= when --targets is off fails closed with unknown_target
         cli = self.mcp._get_cli_module()
@@ -2156,20 +2156,20 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertNotIn("shot_active_window", sent[2][1])
 
     def test_v4_exact_mcp_schema_char_budget_preserved(self):
-        self.mcp.configure_runtime(profile="full", recipes=False, targets="", read_only=False, disable_tools=set())
+        self.mcp.configure_runtime(profile="full", recipes=False, targets="", read_only=False, disable_tools=set(), human=None)
         full_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.get_server_instructions())
-        self.assertEqual(full_chars, 16040)
-        self.assertLessEqual(full_chars, 16500)
+        self.assertEqual(full_chars, 15316)
+        self.assertLessEqual(full_chars, 15350)
 
-        self.mcp.configure_runtime(profile="core", recipes=False, targets="", read_only=False, disable_tools=set())
+        self.mcp.configure_runtime(profile="core", recipes=False, targets="", read_only=False, disable_tools=set(), human=None)
         core_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.get_server_instructions())
-        self.assertEqual(core_chars, 8284)
-        self.assertLessEqual(core_chars, 8800)
+        self.assertEqual(core_chars, 7887)
+        self.assertLessEqual(core_chars, 8000)
 
-        self.mcp.configure_runtime(profile="realtime", recipes=False, targets="", read_only=False, disable_tools=set())
+        self.mcp.configure_runtime(profile="realtime", recipes=False, targets="", read_only=False, disable_tools=set(), human=None)
         rt_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.get_server_instructions())
-        self.assertEqual(rt_chars, 7332)
-        self.assertLessEqual(rt_chars, 8000)
+        self.assertEqual(rt_chars, 7024)
+        self.assertLessEqual(rt_chars, 7200)
 
     def test_human_param_schema_defaults_overrides_validation_and_timeouts(self):
         expected_human_tools = {
@@ -2181,8 +2181,16 @@ class TestMcpServerV20(unittest.TestCase):
             "win_gui_key",
             "win_gui_batch",
         }
+        # By default (human=None / "off"), 'human' is opt-in and omitted from default schemas across all profiles
+        for prof in ("full", "core", "realtime"):
+            self.mcp.configure_runtime(profile=prof, human=None)
+            for t in self.mcp.get_active_tools():
+                self.assertNotIn("human", t["inputSchema"].get("properties", {}), f"{prof}/{t['name']} should omit opt-in human by default")
+
+        # When --human subtle|natural|casual (or WIN_SSH_GUI_HUMAN) is enabled, 'human' is injected on all 7 input tools
+        self.mcp.configure_runtime(profile="full", human="natural")
         actual_human_tools = set()
-        for t in self.mcp.TOOLS:
+        for t in self.mcp.get_active_tools():
             props = t["inputSchema"].get("properties", {})
             if "human" in props:
                 actual_human_tools.add(t["name"])
@@ -2190,6 +2198,7 @@ class TestMcpServerV20(unittest.TestCase):
                 self.assertEqual(props["human"]["enum"], ["off", "subtle", "natural", "casual"])
                 self.assertTrue(props["human"].get("description"))
         self.assertEqual(actual_human_tools, expected_human_tools)
+        self.mcp.configure_runtime(profile="full", human=None)
 
         # CLI flag parsing on MCP server
         ns = self.mcp.build_arg_parser().parse_args(["--local", "--human", "natural"])
@@ -3001,10 +3010,17 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertNotIn("dedup_omitted", m_s)
 
     def test_v500_audit_fixes_p0_p1_p2_and_chrome_depth_defaults(self):
-        # 1. P0-1 / P1-6 schema & error hints
+        # 1. P0-1 / P1-6 / P1-8 schema & error hints (no dead params on mouse/key tools)
         self.assertIn("pattern_failed", self.mcp.ERROR_HINTS)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
-        for tname in ("win_gui_click", "win_gui_click_uia", "win_gui_drag", "win_gui_scroll", "win_gui_type", "win_gui_key", "win_gui_batch"):
+        for tname in ("win_gui_click", "win_gui_click_uia", "win_gui_drag", "win_gui_scroll"):
+            props = tools_by_name[tname]["inputSchema"]["properties"]
+            self.assertIn("strict_window_bounds", props, f"{tname} missing strict_window_bounds")
+            self.assertNotIn("ensure_en_layout", props, f"{tname} should not advertise dead ensure_en_layout")
+        key_props = tools_by_name["win_gui_key"]["inputSchema"]["properties"]
+        self.assertIn("ensure_en_layout", key_props)
+        self.assertNotIn("strict_window_bounds", key_props)
+        for tname in ("win_gui_type", "win_gui_batch"):
             props = tools_by_name[tname]["inputSchema"]["properties"]
             self.assertIn("strict_window_bounds", props, f"{tname} missing strict_window_bounds")
             self.assertIn("ensure_en_layout", props, f"{tname} missing ensure_en_layout")
@@ -3113,6 +3129,207 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertEqual(st1["quality"], 60)
             self.assertIs(st1["diff_bbox"], True)
             self.assertEqual(st1["shot_region"], [50, 60, 700, 500])
+
+    def test_v500_swarm_audit_schema_ux_dead_params_and_opt_in_human(self):
+        # No empty string in UIA_ROLE_ENUM
+        self.assertNotIn("", self.mcp.UIA_ROLE_ENUM)
+        tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
+        self.assertEqual(tools_by_name["win_gui_shot"]["inputSchema"]["properties"]["annotate_max"]["maximum"], 300)
+        self.assertEqual(tools_by_name["win_gui_uia"]["inputSchema"]["properties"]["depth"]["maximum"], 24)
+        self.assertIn("diff", self.mcp.OUTPUT_SCHEMA_UIA["properties"])
+        self.assertIn("cached", self.mcp.OUTPUT_SCHEMA_UIA["properties"])
+        self.assertIn("reset", self.mcp.SERVER_INSTRUCTIONS_REALTIME.lower())
+
+        # Clear VLM descriptions (no cryptic abbreviations)
+        shot_p = tools_by_name["win_gui_shot"]["inputSchema"]["properties"]
+        self.assertIn("-1=primary", shot_p["monitor"]["description"])
+        self.assertIn("Exclude title", shot_p["exclude_title"]["description"])
+        self.assertIn("Exclude proc", shot_p["exclude_process"]["description"])
+        scroll_p = tools_by_name["win_gui_scroll"]["inputSchema"]["properties"]
+        self.assertIn("+up/-down", scroll_p["delta"]["description"])
+        self.assertIn("+right/-left", scroll_p["delta_x"]["description"])
+        batch_p = tools_by_name["win_gui_batch"]["inputSchema"]["properties"]
+        self.assertIn("Restore prior focus", batch_p["preserve_user_focus"]["description"])
+
+        # WIN_SSH_GUI_HUMAN env enables opt-in human schema, explicit human="off" hides it again
+        with mock.patch.dict(os.environ, {"WIN_SSH_GUI_HUMAN": "subtle"}, clear=False):
+            self.mcp.configure_runtime(profile="realtime", human=None)
+            rt_props = {t["name"]: t["inputSchema"]["properties"] for t in self.mcp.get_active_tools()}
+            self.assertIn("human", rt_props["win_gui_click"])
+            self.assertNotIn("human", rt_props["win_gui_shot"])
+            self.mcp.configure_runtime(profile="realtime", human="off")
+            rt_props_off = {t["name"]: t["inputSchema"]["properties"] for t in self.mcp.get_active_tools()}
+            self.assertNotIn("human", rt_props_off["win_gui_click"])
+
+    def test_v500_swarm_audit_p1_int_bounds_batch_xy_and_list_dedup(self):
+        self.mcp.configure_runtime(profile="full")
+        cli = self.mcp._get_cli_module()
+
+        # P1-2: batch click (non-uia_index) and scroll require x,y in BOTH screen & shot coord_space; reject int overflows
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("must fail closed")):
+            for bad_tool, bad_args in (
+                ("win_gui_batch", {"steps": [{"action": "click"}]}),
+                ("win_gui_batch", {"steps": [{"action": "click", "x": 100}]}),
+                ("win_gui_batch", {"steps": [{"action": "scroll", "delta": -120}]}),
+                ("win_gui_batch", {"steps": [{"action": "click", "x": 1 << 40, "y": 10}]}),
+                ("win_gui_batch", {"steps": [{"action": "click", "x": 10, "y": 10, "expect_pid": 1 << 32}]}),
+                ("win_gui_click", {"x": 10, "y": 20, "expect_pid": 1 << 32}),
+                ("win_gui_click", {"x": 10, "y": 20, "expect_hwnd": 1 << 63}),
+                ("win_gui_shot", {"region": [0, 0, 1 << 32, 100]}),
+            ):
+                with self.subTest(tool=bad_tool, args=bad_args):
+                    ok_b, blocks = self.mcp.dispatch_tool(bad_tool, bad_args)
+                    self.assertFalse(ok_b)
+                    self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
+
+        # 64-bit positive HWND fits int64 and succeeds
+        sent = []
+        big_hwnd = (1 << 33) + 42
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)) or {"ok": True, "action": p["action"]})):
+            ok_h, _ = self.mcp.dispatch_tool("win_gui_focus", {"hwnd": big_hwnd})
+            self.assertTrue(ok_h)
+            self.assertEqual(sent[-1]["hwnd"], big_hwnd)
+
+        # P1-3: _deduplicate_list_items compares value, enabled, and is_password
+        items = [
+            {"role": "ListItem", "name": "Row", "value": "A", "enabled": True, "rect": [0, 0, 100, 20]},
+            {"role": "ListItem", "name": "Row", "value": "B", "enabled": True, "rect": [0, 20, 100, 20]},
+            {"role": "ListItem", "name": "Row", "value": "C", "enabled": False, "rect": [0, 40, 100, 20]},
+            {"role": "ListItem", "name": "Row", "value": "C", "enabled": False, "is_password": True, "rect": [0, 60, 100, 20]},
+        ]
+        deduped, omitted = self.mcp._deduplicate_list_items(items)
+        self.assertEqual(omitted, 0)
+        self.assertEqual(len(deduped), 4)
+
+    def test_v500_swarm_audit_p1_uia_cache_mutation_seq_wait_for_and_diff_reset(self):
+        self.mcp.configure_runtime(profile="full")
+        self.mcp.clear_uia_cache()
+        cli = self.mcp._get_cli_module()
+
+        # 1. is_ping_consistent checks active_window title AND mutation_seq
+        entry = {"layout_hash": "abc", "active_hwnd": 100, "active_window": "Tab A - Chrome", "mutation_seq": 5}
+        self.assertTrue(self.mcp.UiaSnapshotCache.is_ping_consistent(
+            entry, {"ok": True, "locked": False, "layout_hash": "abc", "active_hwnd": 100, "active_window": "Tab A - Chrome", "mutation_seq": 5},
+        ))
+        self.assertFalse(self.mcp.UiaSnapshotCache.is_ping_consistent(
+            entry, {"ok": True, "locked": False, "layout_hash": "abc", "active_hwnd": 100, "active_window": "Tab B - Chrome", "mutation_seq": 5},
+        ))
+        self.assertFalse(self.mcp.UiaSnapshotCache.is_ping_consistent(
+            entry, {"ok": True, "locked": False, "layout_hash": "abc", "active_hwnd": 100, "active_window": "Tab A - Chrome", "mutation_seq": 6},
+        ))
+
+        # 2. Successful win_gui_wait_for invalidates UIA TTL cache
+        calls = []
+
+        def fake_send(_c, p, **kw):
+            calls.append(p["action"])
+            if p["action"] == "uia":
+                return {
+                    "ok": True, "action": "uia", "layout_hash": "lh1", "mutation_seq": 1,
+                    "screen": {"active_hwnd": 100, "active_window": "App"},
+                    "elements": [{"role": "Button", "name": "OK", "rect": [10, 10, 50, 20]}],
+                }
+            if p["action"] == "ping":
+                return {"ok": True, "locked": False, "layout_hash": "lh1", "active_hwnd": 100, "active_window": "App", "mutation_seq": 1}
+            return {"ok": True, "action": p["action"], "matched": True}
+
+        with mock.patch.object(cli, "send_request", side_effect=fake_send):
+            ok1, _ = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000})
+            ok2, b2 = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000})
+            self.assertTrue(ok1 and ok2 and json.loads(b2[0]["text"]).get("cached") is True)
+            # wait_for invalidates cache -> next uia fetches fresh (no ping, calls uia directly)
+            ok_w, _ = self.mcp.dispatch_tool("win_gui_wait_for", {"window_title": "App"})
+            self.assertTrue(ok_w)
+            ok3, b3 = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000})
+            self.assertTrue(ok3 and json.loads(b3[0]["text"]).get("cached") is not True)
+
+        # 3. diff_only resets baseline (diff: False) on active_hwnd, layout_hash, depth, or max change
+        self.mcp.clear_uia_cache()
+        uia_resps = iter([
+            {"ok": True, "action": "uia", "layout_hash": "lh1", "screen": {"active_hwnd": 100}, "elements": [{"role": "Button", "name": "A", "rect": [0, 0, 10, 10]}]},
+            {"ok": True, "action": "uia", "layout_hash": "lh1", "screen": {"active_hwnd": 100}, "elements": [{"role": "Button", "name": "A", "rect": [0, 0, 10, 10]}]},
+            {"ok": True, "action": "uia", "layout_hash": "lh1", "screen": {"active_hwnd": 200}, "elements": [{"role": "Button", "name": "B", "rect": [0, 0, 10, 10]}]},
+            {"ok": True, "action": "uia", "layout_hash": "lh2", "screen": {"active_hwnd": 200}, "elements": [{"role": "Button", "name": "B", "rect": [0, 0, 10, 10]}]},
+            {"ok": True, "action": "uia", "layout_hash": "lh2", "screen": {"active_hwnd": 200}, "elements": [{"role": "Button", "name": "B", "rect": [0, 0, 10, 10]}]},
+        ])
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: next(uia_resps)):
+            _, r1 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True, "depth": 14, "max": 60})
+            self.assertIs(json.loads(r1[0]["text"])["diff"], False)
+            _, r2 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True, "depth": 14, "max": 60})
+            self.assertIs(json.loads(r2[0]["text"])["diff"], True)
+            # active_hwnd changed 100 -> 200 => baseline reset, diff: False
+            _, r3 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True, "depth": 14, "max": 60})
+            self.assertIs(json.loads(r3[0]["text"])["diff"], False)
+            # layout_hash changed lh1 -> lh2 => baseline reset, diff: False
+            _, r4 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True, "depth": 14, "max": 60})
+            self.assertIs(json.loads(r4[0]["text"])["diff"], False)
+            # depth changed 14 -> 8 => baseline reset, diff: False
+            _, r5 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True, "depth": 8, "max": 60})
+            self.assertIs(json.loads(r5[0]["text"])["diff"], False)
+
+    def test_v500_swarm_audit_p1_frame_scope_unchanged_restore_and_annotate_max_sync(self):
+        # 1. _frame_scope_key excludes focus/wait_for params and includes shot title_regex/exclude_title/exclude_process
+        s_plain = self.mcp._frame_scope_key({"action": "shot", "monitor": -1, "max_width": 1280, "format": "jpeg"})
+        s_focus = self.mcp._frame_scope_key({"action": "focus", "process": "notepad", "hwnd": 999, "want_shot": True, "max_width": 1280, "format": "jpeg"})
+        s_wait = self.mcp._frame_scope_key({"action": "wait_for", "active_window": "Calc", "region": [1, 2, 3, 4], "want_shot": True, "shot_max_width": 1280, "format": "jpeg"})
+        self.assertEqual(s_plain, s_focus)
+        self.assertEqual(s_plain, s_wait)
+        s_rx1 = self.mcp._frame_scope_key({"action": "shot", "title_regex": "Alpha", "max_width": 1280, "format": "jpeg"})
+        s_rx2 = self.mcp._frame_scope_key({"action": "shot", "title_regex": "Alpha", "exclude_title": "Beta", "max_width": 1280, "format": "jpeg"})
+        s_rx3 = self.mcp._frame_scope_key({"action": "shot", "title_regex": "Alpha", "exclude_process": "Telegram", "max_width": 1280, "format": "jpeg"})
+        self.assertEqual(len({s_plain, s_rx1, s_rx2, s_rx3}), 4)
+
+        # 2. unchanged: true restores _LAST_SHOT_META for that frame_hash/scope
+        self.mcp.configure_runtime(profile="full", if_changed_from="auto")
+        cli = self.mcp._get_cli_module()
+        b64 = base64.b64encode(b"img").decode("ascii")
+        seq = iter([
+            # Shot 1: full screen 1920x1080 -> 960x540 (scale 2.0)
+            {"ok": True, "action": "shot", "frame_hash": "1111aaaa1111aaaa", "layout_hash": "lh1",
+             "image": {"format": "jpeg", "bytes": 10, "x": 0, "y": 0, "width": 960, "height": 540, "orig_width": 1920, "orig_height": 1080, "scale_x": 2.0, "scale_y": 2.0, "frame_hash": "1111aaaa1111aaaa", "data_b64": b64}},
+            # Shot 2: region [500, 300, 400, 200] -> 400x200 (scale 1.0)
+            {"ok": True, "action": "shot", "frame_hash": "2222bbbb2222bbbb", "layout_hash": "lh1",
+             "image": {"format": "jpeg", "bytes": 10, "x": 500, "y": 300, "width": 400, "height": 200, "orig_width": 400, "orig_height": 200, "scale_x": 1.0, "scale_y": 1.0, "frame_hash": "2222bbbb2222bbbb", "data_b64": b64}},
+            # Shot 3: full screen again -> listener returns unchanged: true for 1111aaaa...
+            {"ok": True, "action": "shot", "frame_hash": "1111aaaa1111aaaa", "unchanged": True, "layout_hash": "lh1"},
+            # Click in shot space (100, 50) -> MUST map via restored Shot 1 (200, 100), NOT Shot 2 (600, 350)!
+            {"ok": True, "action": "click"},
+        ])
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)) or next(seq))):
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_shot", {"max_width": 960})[0])
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_shot", {"region": [500, 300, 400, 200]})[0])
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_shot", {"max_width": 960})[0])
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_click", {"x": 100, "y": 50, "coord_space": "shot"})[0])
+        self.assertEqual((sent[-1]["x"], sent[-1]["y"]), (200, 100))
+
+        # 3. annotate_max sync (explicit 80 in core not clipped to 40, batch want_shot+annotate gets 40, click_uia forwards annotate_max, realtime keeps explicit shot_max_width)
+        self.mcp.configure_runtime(profile="core")
+        elems_80 = [{"index": i + 1, "role": "Button", "name": f"B{i}", "rect": [0, i * 10, 40, 10]} for i in range(80)]
+        sent_am = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_am.append(dict(p)) or {"ok": True, "action": p["action"], "annotated": True, "elements": list(elems_80)})):
+            ok_80, b_80 = self.mcp.dispatch_tool("win_gui_shot", {"annotate": True, "annotate_max": 80})
+            self.assertTrue(ok_80)
+            self.assertEqual(sent_am[-1]["annotate_max"], 80)
+            self.assertEqual(len(json.loads(b_80[0]["text"])["elements"]), 80)
+
+            ok_cu, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "OK", "want_shot": True, "shot_annotate": True, "annotate_max": 55})
+            self.assertTrue(ok_cu)
+            self.assertEqual(sent_am[-1]["annotate_max"], 55)
+
+        self.mcp.configure_runtime(profile="realtime")
+        sent_rt = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_rt.append(dict(p)) or {"ok": True, "action": p["action"]})):
+            ok_rt, _ = self.mcp.dispatch_tool("win_gui_batch", {
+                "steps": [
+                    {"action": "click", "x": 10, "y": 20, "want_shot": True, "shot_annotate": True, "shot_max_width": 640},
+                ],
+            })
+            self.assertTrue(ok_rt)
+            st0 = sent_rt[-1]["steps"][0]
+            self.assertEqual(st0["annotate_max"], 40)
+            self.assertEqual(st0["shot_max_width"], 640)
+            self.assertNotIn("max_width", st0)
 
 
 if __name__ == "__main__":

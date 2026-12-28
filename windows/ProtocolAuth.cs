@@ -423,6 +423,35 @@ namespace WinSshGui
             return false;
         }
 
+        private static bool ReqLong(Dictionary<string, object> d, string k, out long v)
+        {
+            v = 0L; object o;
+            if (d == null || !d.TryGetValue(k, out o) || o == null) return false;
+            if (o is int) { v = (int)o; return true; }
+            if (o is long) { v = (long)o; return true; }
+            return false;
+        }
+
+        private static int ParseOptionalNonNegInt(Dictionary<string, object> d, string k)
+        {
+            object o;
+            if (d == null || !d.TryGetValue(k, out o) || o == null) return 0;
+            int v;
+            if (!ReqInt(d, k, out v) || v < 0)
+                throw new AgentException("invalid_argument", "Invalid " + k, 0, 0);
+            return v;
+        }
+
+        private static long ParseOptionalNonNegLong(Dictionary<string, object> d, string k)
+        {
+            object o;
+            if (d == null || !d.TryGetValue(k, out o) || o == null) return 0L;
+            long v;
+            if (!ReqLong(d, k, out v) || v < 0L)
+                throw new AgentException("invalid_argument", "Invalid " + k, 0, 0);
+            return v;
+        }
+
         private static int GetInt(Dictionary<string, object> d, string k, int def)
         {
             return unchecked((int)GetLong(d, k, def));

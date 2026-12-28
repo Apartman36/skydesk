@@ -3,12 +3,19 @@ from __future__ import annotations
 
 import math
 import threading
+from collections import OrderedDict
+
+_INT32_MIN = -(1 << 31)
+_INT32_MAX = (1 << 31) - 1
+_INT64_MIN = -(1 << 63)
+_INT64_MAX = (1 << 63) - 1
+_MAX_FRAME_HASH_ENTRIES = 64
 
 _LAST_SHOT_LOCK = threading.Lock()
 _LAST_SHOT_META = None
 _TARGET_SHOT_META = {}
 _STICKY_REGIONS = {}
-_LAST_FRAME_HASHES = {}
+_LAST_FRAME_HASHES = OrderedDict()
 
 
 class _ShotCoordError(Exception):
@@ -33,7 +40,15 @@ def _as_bool(a: dict, key: str, default: bool = False) -> bool:
     return val
 
 
-def _as_int(a: dict, key: str, default=None, required: bool = False):
+def _as_int(
+    a: dict,
+    key: str,
+    default=None,
+    required: bool = False,
+    *,
+    min_val: int = _INT32_MIN,
+    max_val: int = _INT32_MAX,
+):
     if key not in a or a[key] is None:
         if required:
             raise KeyError(key)
@@ -41,6 +56,8 @@ def _as_int(a: dict, key: str, default=None, required: bool = False):
     val = a[key]
     if isinstance(val, bool) or not isinstance(val, int):
         raise TypeError(f"{key} must be an integer")
+    if (min_val is not None and val < min_val) or (max_val is not None and val > max_val):
+        raise ValueError(f"{key} out of integer range [{min_val}, {max_val}]")
     return val
 
 
@@ -62,6 +79,8 @@ def _parse_rect_param(val, name: str) -> list:
     for v in val:
         if isinstance(v, bool) or not isinstance(v, int):
             raise TypeError(f"{name} must contain 4 integers")
+        if v < _INT32_MIN or v > _INT32_MAX:
+            raise ValueError(f"{name} coordinates must be 32-bit integers")
         nums.append(v)
     if nums[2] <= 0 or nums[3] <= 0:
         raise ValueError(f"{name} width and height must be positive")
@@ -76,6 +95,8 @@ def _parse_region_str(raw: str, name: str = "region") -> list:
         nums = [int(p) for p in parts]
     except ValueError:
         raise ValueError(f"{name} must contain 4 integers: {raw!r}")
+    if any(v < _INT32_MIN or v > _INT32_MAX for v in nums):
+        raise ValueError(f"{name} coordinates must be 32-bit integers")
     if nums[2] <= 0 or nums[3] <= 0:
         raise ValueError(f"{name} width and height must be positive")
     return nums
@@ -136,17 +157,74 @@ def _set_sticky_region(region, target: str = None) -> None:
 
 def _get_last_frame_hash(target: str = None, scope: str = "") -> str:
     with _LAST_SHOT_LOCK:
-        return str(_LAST_FRAME_HASHES.get((target, scope), "") or "")
+        entry = _LAST_FRAME_HASHES.get((target, scope))
+        if isinstance(entry, dict):
+            return str(entry.get("frame_hash") or "")
+        return str(entry or "")
 
 
-def _set_last_frame_hash(frame_hash: str, target: str = None, scope: str = "") -> None:
+def _set_last_frame_hash(
+    frame_hash: str,
+    target: str = None,
+    scope: str = "",
+    *,
+    shot_meta: dict = None,
+    active_window=None,
+) -> None:
     fh = str(frame_hash or "").strip()
     if not fh:
         return
+    key = (target, scope)
     with _LAST_SHOT_LOCK:
-        if len(_LAST_FRAME_HASHES) > 64:
-            _LAST_FRAME_HASHES.clear()
-        _LAST_FRAME_HASHES[(target, scope)] = fh
+        prev = _LAST_FRAME_HASHES.get(key)
+        prev_meta = None
+        prev_aw = False
+        if isinstance(prev, dict) and str(prev.get("frame_hash") or "").lower() == fh.lower():
+            if isinstance(prev.get("shot_meta"), dict):
+                prev_meta = dict(prev["shot_meta"])
+            prev_aw = bool(prev.get("active_window"))
+        eff_meta = dict(shot_meta) if isinstance(shot_meta, dict) else prev_meta
+        eff_aw = bool(active_window) if active_window is not None else (
+            bool(eff_meta.get("active_window")) if isinstance(eff_meta, dict) else prev_aw
+        )
+        _LAST_FRAME_HASHES[key] = {
+            "frame_hash": fh,
+            "shot_meta": eff_meta,
+            "active_window": eff_aw,
+        }
+        _LAST_FRAME_HASHES.move_to_end(key)
+        while len(_LAST_FRAME_HASHES) > _MAX_FRAME_HASH_ENTRIES:
+            _LAST_FRAME_HASHES.popitem(last=False)
+
+
+def _restore_shot_meta_for_unchanged(frame_hash: str, target: str = None, scope: str = "") -> bool:
+    """Restore cached shot transform when if_changed_from returns unchanged: true."""
+    global _LAST_SHOT_META
+    fh = str(frame_hash or "").strip().lower()
+    if not fh:
+        return False
+    with _LAST_SHOT_LOCK:
+        matched_key = None
+        matched_meta = None
+        cand = _LAST_FRAME_HASHES.get((target, scope))
+        if isinstance(cand, dict) and str(cand.get("frame_hash") or "").lower() == fh and isinstance(cand.get("shot_meta"), dict):
+            matched_key = (target, scope)
+            matched_meta = dict(cand["shot_meta"])
+        else:
+            for k, v in reversed(list(_LAST_FRAME_HASHES.items())):
+                if k[0] == target and isinstance(v, dict) and str(v.get("frame_hash") or "").lower() == fh and isinstance(v.get("shot_meta"), dict):
+                    matched_key = k
+                    matched_meta = dict(v["shot_meta"])
+                    break
+        if matched_meta is None:
+            return False
+        if matched_key is not None:
+            _LAST_FRAME_HASHES.move_to_end(matched_key)
+        if target is None:
+            _LAST_SHOT_META = matched_meta
+        else:
+            _TARGET_SHOT_META[target] = matched_meta
+        return True
 
 
 def _last_shot_was_active_window(target: str = None) -> bool:
@@ -155,7 +233,7 @@ def _last_shot_was_active_window(target: str = None) -> bool:
         return bool(raw_shot.get("active_window")) if isinstance(raw_shot, dict) else False
 
 
-def _record_shot_meta(resp: dict, img: dict, target: str = None, active_window: bool = False) -> None:
+def _record_shot_meta(resp: dict, img: dict, target: str = None, active_window: bool = False):
     global _LAST_SHOT_META
     x = img.get("x", 0)
     y = img.get("y", 0)
@@ -164,11 +242,11 @@ def _record_shot_meta(resp: dict, img: dict, target: str = None, active_window: 
     orig_w = img.get("orig_width", w)
     orig_h = img.get("orig_height", h)
     if not all(_is_strict_int(v) for v in (x, y, w, h, orig_w, orig_h)):
-        return
+        return None
     if w <= 0 or h <= 0 or orig_w <= 0 or orig_h <= 0:
-        return
+        return None
     if any(abs(v) > 10**9 for v in (x, y, w, h, orig_w, orig_h)):
-        return
+        return None
     raw_sx = img.get("scale_x")
     raw_sy = img.get("scale_y")
     if not isinstance(raw_sx, bool) and isinstance(raw_sx, (int, float)) and math.isfinite(raw_sx) and raw_sx > 0:
@@ -197,6 +275,7 @@ def _record_shot_meta(resp: dict, img: dict, target: str = None, active_window: 
             _LAST_SHOT_META = meta_entry
         else:
             _TARGET_SHOT_META[target] = meta_entry
+    return dict(meta_entry)
 
 
 def _parse_coord_space(a: dict, default: str = "screen") -> str:

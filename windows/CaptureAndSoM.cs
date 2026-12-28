@@ -18,11 +18,10 @@ namespace WinSshGui
         public int Width;
         public int Height;
         public int Stride;
-        public byte[] HashBuf;
 
         public void Ensure(int w, int h)
         {
-            if (w <= 0 || h <= 0) throw new ArgumentException("Bad DIB");
+            if (w <= 0 || h <= 0 || (long)w * 4L * h > int.MaxValue) throw new ArgumentException("Bad DIB");
             if (Hdc != IntPtr.Zero && HBitmap != IntPtr.Zero && Bits != IntPtr.Zero && Width == w && Height == h)
                 return;
             Dispose();
@@ -55,9 +54,6 @@ namespace WinSshGui
             Width = w;
             Height = h;
             Stride = w * 4;
-            int totalBytes = Stride * h;
-            if (HashBuf == null || HashBuf.Length < totalBytes || (HashBuf.Length > totalBytes * 4 && HashBuf.Length > 8 * 1024 * 1024))
-                HashBuf = new byte[totalBytes];
         }
 
         public void Dispose()
@@ -79,7 +75,6 @@ namespace WinSshGui
             Width = 0;
             Height = 0;
             Stride = 0;
-            HashBuf = null;
         }
     }
 
@@ -112,9 +107,12 @@ namespace WinSshGui
         private static readonly object _aLock = new object();
         private static readonly DibSurface _capSurface = new DibSurface();
         private static readonly DibSurface _winSurface = new DibSurface();
+        private static byte[] _scanBuf;
+        private static int _capGen = 0;
         private static byte[] _prevFrameBuf;
         private static int _prevFrameW;
         private static int _prevFrameH;
+        private static int _prevFrameStep;
         private static Rectangle _prevFrameBounds;
         private static string _annotId;
         private static IntPtr _aHwnd;
@@ -168,26 +166,36 @@ namespace WinSshGui
             Win32.GdiFlush();
             int w = surf.Width;
             int h = surf.Height;
-            int total = surf.Stride * h;
-            byte[] buf = surf.HashBuf;
-            Marshal.Copy(surf.Bits, buf, 0, total);
+            long totalLong = (long)surf.Stride * h;
+            if (w <= 0 || h <= 0 || totalLong <= 0 || totalLong > int.MaxValue || surf.Bits == IntPtr.Zero)
+                return "0000000000000000";
+            int total = (int)totalLong;
+            if (_scanBuf == null || _scanBuf.Length < 65536) _scanBuf = new byte[65536];
+            byte[] buf = _scanBuf;
             ulong hash = 14695981039346656037UL;
             hash ^= (uint)w; hash *= 1099511628211UL;
             hash ^= (uint)h; hash *= 1099511628211UL;
-            int end8 = total - 7;
-            int i = 0;
-            for (; i < end8; i += 8)
+            int off = 0;
+            while (off < total)
             {
-                ulong p0 = ((ulong)buf[i + 2] << 16) | ((ulong)buf[i + 1] << 8) | buf[i];
-                ulong p1 = ((ulong)buf[i + 6] << 16) | ((ulong)buf[i + 5] << 8) | buf[i + 4];
-                hash ^= (p0 | (p1 << 24));
-                hash *= 1099511628211UL;
-            }
-            for (; i + 3 < total; i += 4)
-            {
-                ulong p = ((ulong)buf[i + 2] << 16) | ((ulong)buf[i + 1] << 8) | buf[i];
-                hash ^= p;
-                hash *= 1099511628211UL;
+                int chunk = Math.Min(65536, total - off);
+                Marshal.Copy(IntPtr.Add(surf.Bits, off), buf, 0, chunk);
+                int end8 = chunk - 7;
+                int i = 0;
+                for (; i < end8; i += 8)
+                {
+                    ulong p0 = ((ulong)buf[i + 2] << 16) | ((ulong)buf[i + 1] << 8) | buf[i];
+                    ulong p1 = ((ulong)buf[i + 6] << 16) | ((ulong)buf[i + 5] << 8) | buf[i + 4];
+                    hash ^= (p0 | (p1 << 24));
+                    hash *= 1099511628211UL;
+                }
+                for (; i + 3 < chunk; i += 4)
+                {
+                    ulong p = ((ulong)buf[i + 2] << 16) | ((ulong)buf[i + 1] << 8) | buf[i];
+                    hash ^= p;
+                    hash *= 1099511628211UL;
+                }
+                off += chunk;
             }
             hash ^= (hash >> 33);
             hash *= 0xff51afd7ed558ccdUL;
@@ -200,14 +208,13 @@ namespace WinSshGui
             isBlank = false;
             isUniform = false;
             int w = surf.Width, h = surf.Height;
-            byte[] buf = surf.HashBuf;
-            if (w <= 0 || h <= 0 || buf == null || buf.Length < surf.Stride * h) return;
+            if (w <= 0 || h <= 0 || surf.Bits == IntPtr.Zero || (long)surf.Stride * h > int.MaxValue) return;
             int x0 = w / 20, x1 = Math.Max(x0 + 1, w - x0);
             int y0 = h / 20, y1 = Math.Max(y0 + 1, h - y0);
             int stepX = Math.Max(1, (x1 - x0) / 16);
             int stepY = Math.Max(1, (y1 - y0) / 16);
-            int firstIdx = y0 * surf.Stride + x0 * 4;
-            byte b0 = buf[firstIdx], g0 = buf[firstIdx + 1], r0 = buf[firstIdx + 2];
+            int px0 = Marshal.ReadInt32(surf.Bits, y0 * surf.Stride + x0 * 4);
+            int b0 = px0 & 0xFF, g0 = (px0 >> 8) & 0xFF, r0 = (px0 >> 16) & 0xFF;
             bool allBlack = true;
             bool allUniform = true;
             for (int y = y0; y < y1; y += stepY)
@@ -215,8 +222,8 @@ namespace WinSshGui
                 int row = y * surf.Stride;
                 for (int x = x0; x < x1; x += stepX)
                 {
-                    int idx = row + x * 4;
-                    byte b = buf[idx], g = buf[idx + 1], r = buf[idx + 2];
+                    int px = Marshal.ReadInt32(surf.Bits, row + x * 4);
+                    int b = px & 0xFF, g = (px >> 8) & 0xFF, r = (px >> 16) & 0xFF;
                     if (allBlack && (b > 4 || g > 4 || r > 4)) allBlack = false;
                     if (allUniform && (Math.Abs(b - b0) > 3 || Math.Abs(g - g0) > 3 || Math.Abs(r - r0) > 3)) allUniform = false;
                     if (!allBlack && !allUniform) return;
@@ -226,57 +233,121 @@ namespace WinSshGui
             isUniform = !allBlack && allUniform;
         }
 
-        private static int[] ComputeDiffBbox(DibSurface surf, Rectangle bounds, double sx, double sy, out double changedRatio)
+        private static int[] ComputeDiffBbox(DibSurface surf, Rectangle bounds, double sx, double sy, out double changedRatio, out bool hadPrev)
         {
             changedRatio = 0.0;
-            int w = surf.Width, h = surf.Height, total = surf.Stride * h;
-            byte[] cur = surf.HashBuf;
-            if (w <= 0 || h <= 0 || cur == null || cur.Length < total) return null;
+            hadPrev = false;
+            int w = surf.Width, h = surf.Height, stride = surf.Stride;
+            if (w <= 0 || h <= 0 || surf.Bits == IntPtr.Zero || (long)stride * h > int.MaxValue) return null;
 
-            int[] diffBox = null;
-            if (_prevFrameBuf != null && _prevFrameW == w && _prevFrameH == h && _prevFrameBounds == bounds && _prevFrameBuf.Length >= total)
+            int step = (w >= 16 && h >= 16) ? 4 : 1;
+            int gw = (w + step - 1) / step;
+            int gh = (h + step - 1) / step;
+            long gridLong = (long)gw * gh * 3L;
+            if (gridLong <= 0 || gridLong > int.MaxValue) return null;
+            int gridBytes = (int)gridLong;
+
+            int needScan = Math.Max(65536, stride * 2);
+            if (_scanBuf == null || _scanBuf.Length < needScan) _scanBuf = new byte[needScan];
+            byte[] rowBuf = _scanBuf;
+
+            hadPrev = (_prevFrameBuf != null && _prevFrameW == w && _prevFrameH == h && _prevFrameStep == step && _prevFrameBounds == bounds && _prevFrameBuf.Length >= gridBytes);
+            if (!hadPrev)
             {
-                int step = (w * h > 300000) ? 2 : 1;
-                int minX = w, minY = h, maxX = -1, maxY = -1;
-                int changedPts = 0, totalPts = 0;
-                for (int y = 0; y < h; y += step)
+                if (_prevFrameBuf == null || _prevFrameBuf.Length < gridBytes || (_prevFrameBuf.Length > gridBytes * 4 && _prevFrameBuf.Length > 2 * 1024 * 1024))
+                    _prevFrameBuf = new byte[gridBytes];
+            }
+
+            int minGx = gw, minGy = gh, maxGx = -1, maxGy = -1;
+            int changedPts = 0, totalPts = gw * gh;
+            int gOff = 0;
+
+            for (int gy = 0; gy < gh; gy++)
+            {
+                int y = gy * step;
+                Marshal.Copy(IntPtr.Add(surf.Bits, y * stride), rowBuf, 0, stride);
+                if (step == 4)
                 {
-                    int row = y * surf.Stride;
-                    for (int x = 0; x < w; x += step)
+                    int y2 = Math.Min(h - 1, y + 2);
+                    Marshal.Copy(IntPtr.Add(surf.Bits, y2 * stride), rowBuf, stride, stride);
+                    for (int gx = 0; gx < gw; gx++)
                     {
-                        totalPts++;
-                        int idx = row + x * 4;
-                        int db = cur[idx] - _prevFrameBuf[idx]; if (db < 0) db = -db;
-                        int dg = cur[idx + 1] - _prevFrameBuf[idx + 1]; if (dg < 0) dg = -dg;
-                        int dr = cur[idx + 2] - _prevFrameBuf[idx + 2]; if (dr < 0) dr = -dr;
-                        if (db + dg + dr > 12)
+                        int x = gx * 4;
+                        int x2 = Math.Min(w - 1, x + 2);
+                        int o00 = x * 4;
+                        int o10 = x2 * 4;
+                        int o01 = stride + o00;
+                        int o11 = stride + o10;
+                        byte cb = (byte)((rowBuf[o00] + rowBuf[o10] + rowBuf[o01] + rowBuf[o11]) >> 2);
+                        byte cg = (byte)((rowBuf[o00 + 1] + rowBuf[o10 + 1] + rowBuf[o01 + 1] + rowBuf[o11 + 1]) >> 2);
+                        byte cr = (byte)((rowBuf[o00 + 2] + rowBuf[o10 + 2] + rowBuf[o01 + 2] + rowBuf[o11 + 2]) >> 2);
+                        if (hadPrev)
                         {
-                            changedPts++;
-                            if (x < minX) minX = x;
-                            if (y < minY) minY = y;
-                            if (x > maxX) maxX = x;
-                            if (y > maxY) maxY = y;
+                            int db = cb - _prevFrameBuf[gOff]; if (db < 0) db = -db;
+                            int dg = cg - _prevFrameBuf[gOff + 1]; if (dg < 0) dg = -dg;
+                            int dr = cr - _prevFrameBuf[gOff + 2]; if (dr < 0) dr = -dr;
+                            if (db + dg + dr > 10)
+                            {
+                                changedPts++;
+                                if (gx < minGx) minGx = gx;
+                                if (gy < minGy) minGy = gy;
+                                if (gx > maxGx) maxGx = gx;
+                                if (gy > maxGy) maxGy = gy;
+                            }
                         }
+                        _prevFrameBuf[gOff] = cb;
+                        _prevFrameBuf[gOff + 1] = cg;
+                        _prevFrameBuf[gOff + 2] = cr;
+                        gOff += 3;
                     }
                 }
-                if (maxX >= minX && maxY >= minY)
+                else
                 {
-                    int px = bounds.X + (int)Math.Floor(minX * sx);
-                    int py = bounds.Y + (int)Math.Floor(minY * sy);
-                    int pw = Math.Max(1, Math.Min(bounds.Right - px, (int)Math.Ceiling((maxX - minX + step) * sx)));
-                    int ph = Math.Max(1, Math.Min(bounds.Bottom - py, (int)Math.Ceiling((maxY - minY + step) * sy)));
-                    diffBox = new int[] { px, py, pw, ph };
-                    changedRatio = (totalPts > 0) ? Math.Round(changedPts / (double)totalPts, 4) : 0.0;
+                    for (int gx = 0; gx < gw; gx++)
+                    {
+                        int o = gx * 4;
+                        byte cb = rowBuf[o], cg = rowBuf[o + 1], cr = rowBuf[o + 2];
+                        if (hadPrev)
+                        {
+                            int db = cb - _prevFrameBuf[gOff]; if (db < 0) db = -db;
+                            int dg = cg - _prevFrameBuf[gOff + 1]; if (dg < 0) dg = -dg;
+                            int dr = cr - _prevFrameBuf[gOff + 2]; if (dr < 0) dr = -dr;
+                            if (db + dg + dr > 12)
+                            {
+                                changedPts++;
+                                if (gx < minGx) minGx = gx;
+                                if (gy < minGy) minGy = gy;
+                                if (gx > maxGx) maxGx = gx;
+                                if (gy > maxGy) maxGy = gy;
+                            }
+                        }
+                        _prevFrameBuf[gOff] = cb;
+                        _prevFrameBuf[gOff + 1] = cg;
+                        _prevFrameBuf[gOff + 2] = cr;
+                        gOff += 3;
+                    }
                 }
             }
 
-            if (_prevFrameBuf == null || _prevFrameBuf.Length < total || (_prevFrameBuf.Length > total * 4 && _prevFrameBuf.Length > 8 * 1024 * 1024))
-                _prevFrameBuf = new byte[total];
-            Buffer.BlockCopy(cur, 0, _prevFrameBuf, 0, total);
             _prevFrameW = w;
             _prevFrameH = h;
+            _prevFrameStep = step;
             _prevFrameBounds = bounds;
-            return diffBox;
+
+            if (hadPrev && maxGx >= minGx && maxGy >= minGy)
+            {
+                int minX = minGx * step;
+                int minY = minGy * step;
+                int maxXEnd = Math.Min(w, (maxGx + 1) * step);
+                int maxYEnd = Math.Min(h, (maxGy + 1) * step);
+                int px = bounds.X + (int)Math.Floor(minX * sx);
+                int py = bounds.Y + (int)Math.Floor(minY * sy);
+                int pw = Math.Max(1, Math.Min(bounds.Right - px, (int)Math.Ceiling((maxXEnd - minX) * sx)));
+                int ph = Math.Max(1, Math.Min(bounds.Bottom - py, (int)Math.Ceiling((maxYEnd - minY) * sy)));
+                changedRatio = (totalPts > 0) ? Math.Round(changedPts / (double)totalPts, 4) : 0.0;
+                return new int[] { px, py, pw, ph };
+            }
+            return null;
         }
 
         private static void CollectFastWin32PasswordRects(IntPtr targetHwnd, List<int[]> dst)
@@ -360,6 +431,7 @@ namespace WinSshGui
                 int outW, outH;
                 CalcScaledSize(b.Width, b.Height, maxW, out outW, out outH);
                 CaptureScreenToSurface(b, outW, outH, _capSurface);
+                _capGen++;
                 return ComputeFrameHash(_capSurface);
             }
         }
@@ -447,16 +519,83 @@ namespace WinSshGui
             return indexed;
         }
 
+        private static void CaptureSurfaceLocked(
+            WindowInfo bgWin, int monitorIndex, bool virtualScreen, bool activeWindow,
+            Rectangle? region, int maxWidth, Dictionary<string, object> resp,
+            out Rectangle b, out int outW, out int outH)
+        {
+            if (bgWin != null)
+            {
+                Win32.EnsureThreadDpiAware();
+                Win32.RECT rawWr;
+                if (!Win32.GetWindowRect(bgWin.Hwnd, out rawWr) || rawWr.Right <= rawWr.Left || rawWr.Bottom <= rawWr.Top)
+                    throw new AgentException("invalid_window_rect", "Invalid window rect", 0, 0);
+                int ww = rawWr.Right - rawWr.Left;
+                int wh = rawWr.Bottom - rawWr.Top;
+                Rectangle winRect = new Rectangle(rawWr.Left, rawWr.Top, ww, wh);
+                int srcX = 0, srcY = 0, srcW = ww, srcH = wh;
+                if (region.HasValue)
+                {
+                    Rectangle crop = Rectangle.Intersect(winRect, region.Value);
+                    if (crop.Width <= 0 || crop.Height <= 0)
+                        throw new AgentException("invalid_region", "Region does not intersect window", 0, 0);
+                    b = crop;
+                    srcX = crop.X - winRect.X;
+                    srcY = crop.Y - winRect.Y;
+                    srcW = crop.Width;
+                    srcH = crop.Height;
+                }
+                else
+                {
+                    b = winRect;
+                }
+
+                try
+                {
+                    _winSurface.Ensure(ww, wh);
+                    bool printed = Win32.PrintWindow(bgWin.Hwnd, _winSurface.Hdc, Win32.PW_RENDERFULLCONTENT);
+                    if (!printed) printed = Win32.PrintWindow(bgWin.Hwnd, _winSurface.Hdc, 0u);
+                    if (!printed)
+                        throw new AgentException("capture_failed", "PrintWindow failed", 0, 0);
+
+                    CalcScaledSize(srcW, srcH, maxWidth, out outW, out outH);
+                    _capSurface.Ensure(outW, outH);
+                    if (!BlitSurface(_capSurface.Hdc, outW, outH, _winSurface.Hdc, srcX, srcY, srcW, srcH))
+                        throw new AgentException("capture_failed", "Capture failed", 0, 0);
+                    Win32.GdiFlush();
+                }
+                finally
+                {
+                    _winSurface.Dispose();
+                }
+                _capGen++;
+                resp["captured_window"] = new Dictionary<string, object>
+                {
+                    {"process", bgWin.Proc}, {"pid", (int)bgWin.Pid}, {"title", bgWin.Title},
+                    {"hwnd", bgWin.Hwnd.ToInt64()}, {"background", true}
+                };
+            }
+            else
+            {
+                b = ResolveCaptureBounds(monitorIndex, virtualScreen, activeWindow, region);
+                CalcScaledSize(b.Width, b.Height, maxWidth, out outW, out outH);
+                CaptureScreenToSurface(b, outW, outH, _capSurface);
+                _capGen++;
+            }
+        }
+
         private static void CaptureIntoResp(Dictionary<string, object> req, Dictionary<string, object> resp, Rectangle? region)
         {
             long quality = Math.Max(1L, Math.Min(100L, (long)GetInt(req, "quality", 82)));
             string format = GetStr(req, "format", "jpeg");
             int monitorIndex = GetInt(req, "monitor", -1);
             bool virtualScreen = GetBool(req, "virtual_screen");
-            int maxWidth = GetInt(req, "max_width", 0);
+            bool isShotAction = (GetStr(req, "action", "") == "shot");
+            int maxWidth = (!isShotAction && req.ContainsKey("shot_max_width"))
+                ? GetInt(req, "shot_max_width", 0)
+                : GetInt(req, "max_width", 0);
             if (maxWidth == 0) maxWidth = GetInt(req, "shot_max_width", 0);
             bool activeWindow = GetBool(req, "shot_active_window") || (GetStr(req, "action", "") != "wait_for" && GetBool(req, "active_window"));
-            bool isShotAction = (GetStr(req, "action", "") == "shot");
             WindowSelector winSel = isShotAction ? ParseWindowSelector(req, "window", true) : null;
             string ifChangedFrom = GetStr(req, "if_changed_from", "").Trim();
             bool annotate = GetBool(req, "annotate") || GetBool(req, "shot_annotate");
@@ -481,6 +620,33 @@ namespace WinSshGui
                 throw new AgentException("invalid_argument", "exclude_title/exclude_process needs selector", 0, 0);
             }
 
+            // Fast-path: check if_changed_from BEFORE heavy UIA walk (annotate / redact_passwords)
+            bool hasPreCapture = false;
+            int preCapGen = 0;
+            Rectangle preB = Rectangle.Empty;
+            int preOutW = 0, preOutH = 0;
+            string preFrameHash = null;
+            bool preBlank = false, preUniform = false;
+            if (!string.IsNullOrEmpty(ifChangedFrom) && (annotate || redactPasswords))
+            {
+                lock (_captureLock)
+                {
+                    CaptureSurfaceLocked(bgWin, monitorIndex, virtualScreen, activeWindow, region, maxWidth, resp, out preB, out preOutW, out preOutH);
+                    preCapGen = _capGen;
+                    preFrameHash = ComputeFrameHash(_capSurface);
+                    CheckBlankOrUniformFrame(_capSurface, out preBlank, out preUniform);
+                    hasPreCapture = true;
+                }
+                if (string.Equals(preFrameHash, ifChangedFrom, StringComparison.OrdinalIgnoreCase))
+                {
+                    resp["frame_hash"] = preFrameHash;
+                    if (preBlank) resp["blank_frame"] = true;
+                    else if (preUniform) resp["uniform_frame"] = true;
+                    resp["unchanged"] = true;
+                    return;
+                }
+            }
+
             List<Dictionary<string, object>> uiaForAnnotate = null;
             List<int[]> pwdRects = null;
             bool redactIncomplete = false;
@@ -501,10 +667,10 @@ namespace WinSshGui
             else if (redactPasswords)
             {
                 UiaExtras pwdEx = new UiaExtras { PwdOnly = true };
-                CollectFastWin32PasswordRects(targetHwndForAnnotate, pwdEx.PwdRects);
                 bool pTrunc = false, pTimed = false, pErr = false;
                 try { GetUiaElements(targetHwndForAnnotate, 300, 14, 1200, out pTrunc, out pTimed, pwdEx); }
                 catch (Exception) { pErr = true; }
+                CollectFastWin32PasswordRects(targetHwndForAnnotate, pwdEx.PwdRects);
                 if (pTrunc || pTimed || pErr) redactIncomplete = true;
                 pwdRects = pwdEx.PwdRects;
             }
@@ -518,52 +684,22 @@ namespace WinSshGui
             {
                 Rectangle b;
                 int outW, outH;
-                DibSurface targetSurf = _capSurface;
-
-                if (bgWin != null)
+                string frameHash;
+                bool isBlankFrame, isUniformFrame;
+                if (hasPreCapture && _capGen == preCapGen && _capSurface.Width == preOutW && _capSurface.Height == preOutH && _capSurface.Bits != IntPtr.Zero)
                 {
-                    Win32.EnsureThreadDpiAware();
-                    Win32.RECT rawWr;
-                    if (!Win32.GetWindowRect(bgWin.Hwnd, out rawWr) || rawWr.Right <= rawWr.Left || rawWr.Bottom <= rawWr.Top)
-                        throw new AgentException("invalid_window_rect", "Invalid window rect", 0, 0);
-                    int ww = rawWr.Right - rawWr.Left;
-                    int wh = rawWr.Bottom - rawWr.Top;
-                    b = new Rectangle(rawWr.Left, rawWr.Top, ww, wh);
-                    _winSurface.Ensure(ww, wh);
-                    bool printed = Win32.PrintWindow(bgWin.Hwnd, _winSurface.Hdc, Win32.PW_RENDERFULLCONTENT);
-                    if (!printed) printed = Win32.PrintWindow(bgWin.Hwnd, _winSurface.Hdc, 0u);
-                    if (!printed)
-                        throw new AgentException("capture_failed", "PrintWindow failed", 0, 0);
-
-                    CalcScaledSize(ww, wh, maxWidth, out outW, out outH);
-                    if (outW != ww || outH != wh)
-                    {
-                        _capSurface.Ensure(outW, outH);
-                        BlitSurface(_capSurface.Hdc, outW, outH, _winSurface.Hdc, 0, 0, ww, wh);
-                        targetSurf = _capSurface;
-                    }
-                    else
-                    {
-                        targetSurf = _winSurface;
-                    }
-                    resp["captured_window"] = new Dictionary<string, object>
-                    {
-                        {"process", bgWin.Proc}, {"pid", (int)bgWin.Pid}, {"title", bgWin.Title},
-                        {"hwnd", bgWin.Hwnd.ToInt64()}, {"background", true}
-                    };
+                    b = preB; outW = preOutW; outH = preOutH;
+                    frameHash = preFrameHash;
+                    isBlankFrame = preBlank; isUniformFrame = preUniform;
                 }
                 else
                 {
-                    b = ResolveCaptureBounds(monitorIndex, virtualScreen, activeWindow, region);
-                    CalcScaledSize(b.Width, b.Height, maxWidth, out outW, out outH);
-                    CaptureScreenToSurface(b, outW, outH, _capSurface);
-                    targetSurf = _capSurface;
+                    CaptureSurfaceLocked(bgWin, monitorIndex, virtualScreen, activeWindow, region, maxWidth, resp, out b, out outW, out outH);
+                    frameHash = ComputeFrameHash(_capSurface);
+                    CheckBlankOrUniformFrame(_capSurface, out isBlankFrame, out isUniformFrame);
                 }
 
-                string frameHash = ComputeFrameHash(targetSurf);
                 resp["frame_hash"] = frameHash;
-                bool isBlankFrame, isUniformFrame;
-                CheckBlankOrUniformFrame(targetSurf, out isBlankFrame, out isUniformFrame);
                 if (isBlankFrame) resp["blank_frame"] = true;
                 else if (isUniformFrame) resp["uniform_frame"] = true;
                 if (!string.IsNullOrEmpty(ifChangedFrom) && string.Equals(frameHash, ifChangedFrom, StringComparison.OrdinalIgnoreCase))
@@ -577,14 +713,12 @@ namespace WinSshGui
                 if (wantDiffBbox)
                 {
                     double diffRatio;
-                    int[] diffBox = ComputeDiffBbox(targetSurf, b, sx, sy, out diffRatio);
-                    if (diffBox != null)
-                    {
-                        resp["diff_bbox"] = diffBox;
-                        resp["diff_changed_ratio"] = diffRatio;
-                    }
+                    bool hadPrev;
+                    int[] diffBox = ComputeDiffBbox(_capSurface, b, sx, sy, out diffRatio, out hadPrev);
+                    if (diffBox != null) resp["diff_bbox"] = diffBox;
+                    if (hadPrev) resp["diff_changed_ratio"] = diffRatio;
                 }
-                using (Bitmap outBmp = new Bitmap(outW, outH, targetSurf.Stride, PixelFormat.Format32bppRgb, targetSurf.Bits))
+                using (Bitmap outBmp = new Bitmap(outW, outH, _capSurface.Stride, PixelFormat.Format32bppRgb, _capSurface.Bits))
                 {
                     if (redactPasswords && pwdRects != null && pwdRects.Count > 0)
                     {

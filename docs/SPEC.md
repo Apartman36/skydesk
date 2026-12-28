@@ -15,7 +15,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
                              │
                              ▼
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker)
-                (109.5 KB / 112,128 B C# .exe via csc.exe /warn:4 /warnaserror, 0 third-party pip deps, ~24 MB bridge RSS)
+                (112.5 KB / 115,200 B C# .exe via csc.exe /warn:4 /warnaserror, 0 third-party pip deps, ~24 MB bridge RSS)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Authenticated v2 connections use `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a **32 MB** response cap.
@@ -28,7 +28,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
   5. **Strict default:** Both the listener (`_allowV1 = false`) and clients (`allow_v1_fallback = False`) reject plaintext v1 `"token"` authentication by default (`unauthorized` / `untrusted_listener`) in both `--local` and SSH modes. Legacy v1 fallback requires explicit opt-in (`--allow-v1` on `win-ssh-gui.exe`; `--allow-v1-fallback` or `WIN_SSH_GUI_ALLOW_V1_FALLBACK=1` on CLI/MCP).
 - **Exactly-once `req_id` deduplication & non-retry timeouts:**
   - CLI/MCP clients attach a 32-hex UUID4 `req_id` to every request.
-  - The listener maintains a bounded LRU/TTL `ReqDedupCache` (64 entries / 16 MB / 60 s TTL, skipping `shutdown`). Duplicate in-flight requests await completion; completed replays return the cached response with `"deduplicated": true` without re-running side effects.
+  - The listener maintains a bounded LRU/TTL `ReqDedupCache` (64 entries / 16 MB / 60 s TTL, skipping `shutdown` and read-only responses `> 64 KB` to keep LOH RAM low). Duplicate in-flight requests await completion; completed replays return the cached response with `"deduplicated": true` without re-running side effects.
   - `PersistentClient` never retries after `TimeoutError` (which surfaces as `error_code: "read_timeout"`), preventing accidental double clicks/types when a slow action is still executing under `_inputLock`.
 - **Coordinate System:** Process-level `PER_MONITOR_AWARE_V2` plus per-thread `SetThreadDpiAwarenessContext` guards guarantee strict 1:1 physical pixels across screen rects, screenshots, UIA bounds, window rects, and `SendInput`. All synthetic inputs carry `dwExtraInfo = 0x57534732`.
 - **Hardware + Physical User Kill-Switch:** `Ctrl+Alt+Pause` (`CheckHardwareKillSwitch`) and `> 40 px` physical cursor shift (Euclidean distance `sqrt(dx² + dy²)` via `GetCursorPos`) abort `batch`, `drag`, `wait_for`, and `--human` trajectories fail-closed (releasing held mouse buttons in `finally`) with `error_code: "user_interrupted"`.
@@ -39,7 +39,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
 
 Global/shared connection flags (`--local`, `--gui-port`, `--local-dir`, `--token-file`, `--config`, `--allow-v1-fallback`) may be passed either before or after any subcommand.
 
-- `init [--local] [--no-task] [--source <path>]`: Compiles modular `windows/*.cs` via `csc.exe /warn:4 /optimize` (**109.5 KB / `112,128` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
+- `init [--local] [--no-task] [--source <path>]`: Compiles modular `windows/*.cs` via `csc.exe /warn:4 /optimize` (**112.5 KB / `115,200` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
 - `doctor [--local]`: Outputs JSON diagnostics (OS, Python, `csc.exe` or `ssh`/`scp`, `.exe` size, token symlink/junction check, `ping` latency, session & lock state).
 - `mcp-config [--local] [--client antigravity|claude|codex|cursor|json]`: Read-only generator emitting PyPI `uvx --from win-ssh-gui win-ssh-gui-mcp` configs (Antigravity CLI config lives at `~/.gemini/config/mcp_config.json` / `%USERPROFILE%\.gemini\config\mcp_config.json`).
 - `ping`, `status`, `shot`, `uia`, `wait-for`, `focus`, `click`, `click-uia`, `drag`, `scroll`, `type`, `key`, `clipboard`, `batch`, `shutdown`.
@@ -50,16 +50,16 @@ Global/shared connection flags (`--local`, `--gui-port`, `--local-dir`, `--token
 ## 3. Request Actions (JSON Protocol)
 
 ### `ping`
-Health check returning `version`, `pid`, `port`, `ram_mb` (via `K32GetProcessMemoryInfo`), `locked`, `session_id`, `is_active_console`, `active_hwnd`, 12-char `layout_hash`, `req_id`, and `exec_ms`.
+Health check returning `version`, `pid`, `port`, `ram_mb` (via `K32GetProcessMemoryInfo`), `locked`, `session_id`, `is_active_console`, `active_hwnd`, `active_window`, `mutation_seq`, 12-char `layout_hash`, `req_id`, and `exec_ms`.
 
 ### `status`
 Returns `locked` (`OpenInputDesktop`), `session_id`, `is_active_console`, `layout_hash`, `active_window_on_current_desktop`, `screen` (foreground window/process/PID/`active_hwnd`, `GetGUIThreadInfo` caret telemetry `caret_rect`/`caret_blinking`, `in_menu_mode`, `in_popup_menu`, `focused_control_hwnd`, and optional `modal_popup` from `GW_ENABLEDPOPUP`), `monitors` (via `EnumDisplayMonitors` with physical rect and `dpi_x`/`dpi_y`), and up to 30 visible non-cloaked top-level `windows` (with `hwnd` and physical `rect`) via single-pass `EnumWindows` + `DWMWA_CLOAKED` + `QueryFullProcessImageName`.
 
 ### `shot`
 Captures primary monitor (`monitor: -1`), explicit monitor (`0, 1, ...`), full desktop (`virtual_screen: true`), foreground window (`active_window: true`), explicit physical rectangle (`region: [x, y, width, height]`), or an **occluded background window** via `PrintWindow(PW_RENDERFULLCONTENT)` without stealing focus using string `window: "<query>"` or structured selectors (`process`, `title_regex` with 200 ms ReDoS timeout, `exclude_title`, `exclude_process`, `hwnd`; fails with `window_minimized` if minimized, `target_hung` if unresponsive).
-- **32bpp `CreateDIBSection` + `StretchBlt(STRETCH_HALFTONE)`** resizing (`max_width`) into cached `_capSurface`/`_winSurface` surfaces, zero-copy `ms.GetBuffer()` Base64, exact full-frame BGR `ComputeFrameHash`, `<0.02 ms` `blank_frame: true` detection for solid/black `PrintWindow` frames, optional `diff_bbox: true` (`diff_bbox` + `diff_changed_ratio`), and optional `redact_passwords: true` (free auto-redaction on `annotate: true`).
-- `if_changed_from: "<16-hex>"`: skips JPEG/PNG encoding and returns `{"ok":true,"unchanged":true,"frame_hash":"..."}` when unchanged.
-- `annotate: true` (`annotate_max`, default 60 in `full` / 40 in `--profile core`, prioritizing interactive roles over decorative `Text` nodes): overlays high-contrast role-colored Set-of-Marks boxes + inset `[1..N]` badges with 1px dark outer halo and 1px white border directly inside each element's bounding box in memory (including active popup menus, preventing badge spillover on dense grids) and returns `annotated: true`, `annotation_id`, and indexed `elements` (60 s server-side TTL cache for 0-ms `uia_index` clicks/typing; MCP responses serialize compact JSON omitting redundant `center`, default `enabled: true`, and empty `id`/`value`/`access_key`/`accelerator_key`).
+- **32bpp `CreateDIBSection` + `StretchBlt(STRETCH_HALFTONE)`** resizing (`max_width`) into cached `_capSurface` (with `_winSurface` immediately disposed after `PrintWindow` blit to avoid idle LOH retention), zero-copy `ms.GetBuffer()` Base64, streaming 64 KB SOH exact full-frame BGR `ComputeFrameHash`, `<0.02 ms` `blank_frame` / `uniform_frame` diagnostics, optional `diff_bbox: true` (compact 4x downsampled BGR grid returning `diff_bbox` + `diff_changed_ratio`, including `0.0` when unchanged), and optional `redact_passwords: true` (free auto-redaction on `annotate: true`).
+- `if_changed_from: "<16-hex>"`: checked before heavy `annotate` / `redact_passwords` UIA walks; skips JPEG/PNG encoding and returns `{"ok":true,"unchanged":true,"frame_hash":"..."}` when unchanged.
+- `annotate: true` (`annotate_max` `1..300`, default 60 in `full` / 40 in `--profile core`/`realtime`, prioritizing interactive roles over decorative `Text` nodes): overlays high-contrast role-colored Set-of-Marks boxes + inset `[1..N]` badges with 1px dark outer halo and 1px white border directly inside each element's bounding box in memory (including active popup menus, preventing badge spillover on dense grids) and returns `annotated: true`, `annotation_id`, and indexed `elements` (60 s server-side TTL cache for 0-ms `uia_index` clicks/typing; MCP responses serialize compact JSON omitting redundant `center`, default `enabled: true`, and empty `id`/`value`/`access_key`/`accelerator_key`).
 - **Physical `shot_rect`:** `shot_rect` is strictly physical `[x, y, orig_width, orig_height]`, while `shot_size` is the encoded image `[width, height]`.
 
 ### `uia`
@@ -100,7 +100,7 @@ Strictly validates `mode` (`"get"` or `"set"`, else `invalid_argument`), runs on
 
 ## 4. MCP Server Adapter (`win-ssh-gui-mcp`)
 
-Exposes **14 tools** (`--profile full`, default, **`15,299` chars / ~3.8K tokens**) or **7 main tools** (`--profile core`, **`7,840` chars / ~1.96K tokens**) over stdio JSON-RPC 2.0 (negotiating `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` newest-first) with bounded concurrent `ThreadPoolExecutor` dispatch (`max_workers=min(8, max(2, len(targets)))`), per-target serialization locks, and atomic locked stdout JSON-RPC replies:
+Exposes **14 tools** (`--profile full`, default, **`15,316` chars / ~3.83K tokens**), **7 main tools** (`--profile core`, **`7,887` chars / ~1.97K tokens**), or **6 low-latency tools** (`--profile realtime`, **`7,024` chars / ~1.76K tokens**) over stdio JSON-RPC 2.0 (negotiating `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` newest-first) with bounded concurrent `ThreadPoolExecutor` dispatch (`max_workers=min(8, max(2, len(targets)))`), per-target serialization locks, and atomic locked stdout JSON-RPC replies:
 - `InitializeResult.instructions` (optimal agent loop, `coord_space='shot'` and physical coordinate formula, error recovery, untrusted screen data rule).
 - **Shot-space coordinate mapping (`coord_space: "shot"`):** supported in Python MCP on `win_gui_click`, `win_gui_drag`, `win_gui_scroll`, `win_gui_batch` (top-level and per-step), and `win_gui_recipe` with zero C# binary overhead. Maps `[0..width-1, 0..height-1]` coordinates from the most recent screenshot (`win_gui_shot` or fused `want_shot=true`) via `shot_rect[0] + img_x * scale_x` / `shot_rect[1] + img_y * scale_y`, auto-attaches the shot's `expected_layout_hash` when omitted, and fails closed with `no_shot_context` (no cached shot) or `point_off_screen` (out of shot bounds).
 - 100% parameter descriptions across all tool `inputSchema`, compact `win_gui_batch.steps.items` (`additionalProperties: true`, zero `oneOf`/`anyOf`), and all 4 `outputSchema`s; strict validators (`_as_bool`, `_as_int`, `_as_str`); standard MCP `title` & `annotations`; JSON-RPC `-32602` for unknown tool names.

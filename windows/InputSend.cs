@@ -181,11 +181,19 @@ namespace WinSshGui
                     foreach (string k in new string[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
                         dobj.SetData(k, new MemoryStream(new byte[4]));
                 }
-                Clipboard.SetDataObject(dobj, true);
+                for (int tries = 0; tries < 3; tries++)
+                {
+                    try { Clipboard.SetDataObject(dobj, true); break; }
+                    catch (ExternalException) { if (tries < 2) Thread.Sleep(20); }
+                }
             }
             else if (snap.WasEmpty)
             {
-                Clipboard.Clear();
+                for (int tries = 0; tries < 3; tries++)
+                {
+                    try { Clipboard.Clear(); break; }
+                    catch (ExternalException) { if (tries < 2) Thread.Sleep(20); }
+                }
             }
         }
 

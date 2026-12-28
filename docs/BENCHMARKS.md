@@ -13,20 +13,19 @@ Recorded on **2026-12-27** on the same Windows 11 Pro machine (`AMD Ryzen 7 8700
 
 ### 0.1 Build, Footprint & Windows Defender Verification
 
-| Metric | `v4.0.0` (`ae986f9`) | `v5.0.0` (`7986b28`) | Delta |
+| Metric | `v4.0.0` (`ae986f9`) | `v5.0.0` (final RC) | Delta |
 | :--- | ---: | ---: | ---: |
-| Compiled `.exe` (`csc.exe /warn:4 /warnaserror /optimize`) | `87,552` B (`85.5 KB`, 6 `.cs`) | **`112,128` B (`109.5 KB`, 7 `.cs`)** | `+24.0 KB` (`0` warnings) |
+| Compiled `.exe` (`csc.exe /warn:4 /warnaserror /optimize`) | `87,552` B (`85.5 KB`, 6 `.cs`) | **`115,200` B (`112.5 KB`, 7 `.cs`)** | `+27.0 KB` (`0` warnings) |
 | Third-party pip dependencies | `0` | **`0`** | `0` |
-| Windows Defender (`MpCmdRun -ScanType 3`, RTP ON) | RTP active | **`0` threats** (rc=`0`, sig `1.467.201.0`) | Clean |
-| MCP `--profile realtime` (6 tools) | N/A | **`7,332` chars (`~1,833` tok)** | New low-latency profile |
-| MCP `--profile core` (7 tools) | `7,840` chars (`~1,960` tok) | `8,284` chars (`~2,071` tok) | `+5.7%` |
-| MCP `--profile full` (14 tools) | `15,299` chars (`~3,825` tok) | `16,040` chars (`~4,010` tok) | `+4.8%` |
-| Idle Working Set / Private RAM* | `71.93` / `106.61 MB` | `30.20` / `20.74 MB` | Fresh v5 vs warm v4* |
-| Peak Private RAM (Layer 1 full suite) | `133.94 MB` | **`105.44 MB`** | **`-21.3%`** |
-| Peak Working Set / OS Peak WS | `140.46` / `155.44 MB` | `137.48` / `152.11 MB` | `-2.1%` / `-2.1%` |
-| Unit + static C# audit tests | `183/183` PASS | **`194/194` PASS** | `+11` tests |
+| Windows Defender (`MpCmdRun -ScanType 3`, RTP ON) | RTP active | **`0` threats** (rc=`0`, sig `1.467.201.0` on `7986b28`) | Clean |
+| MCP `--profile realtime` (6 tools) | N/A | **`7,024` chars (`~1,756` tok)** | New low-latency profile |
+| MCP `--profile core` (7 tools) | `7,840` chars (`~1,960` tok) | **`7,887` chars (`~1,972` tok)** | `+0.6%` (`+47` c) |
+| MCP `--profile full` (14 tools) | `15,299` chars (`~3,825` tok) | **`15,316` chars (`~3,829` tok)** | `+0.1%` (`+17` c, `< 15,350` c) |
+| Idle Working Set / Private RAM* | `71.93` / `106.61 MB` (warm resident) | `30.20` / `20.74 MB` (fresh start) | Not directly comparable* |
+| Peak Working Set / Private RAM (Layer 1 suite)* | `140.46` / `133.94 MB` (warm resident) | `137.48` / `105.44 MB` (fresh `7986b28`) | See RAM diet note* |
+| Unit + static C# audit tests | `183/183` PASS | **`200/200` PASS** | `+17` tests |
 
-*SHA-256 of verified `v5.0.0` binary: `9E9486CF284D19B1038BA00E80C533C3999CE26E6B64B75A9ACA1EF321BD8C2F`. Idle RAM note: `v4.0.0` was measured on the already-resident listener on port `18799`, while `v5.0.0` launched fresh on isolated port `18895`.*
+*SHA-256 of final compiled `v5.0.0` binary: `76DA9098189D94310F98B89DFC7DA311AD27A133FF237112C014B72830B30588` (`115,200` B / `112.5 KB`, `0` compiler warnings). Honest RAM note: the `2026-12-27` Layer 1 run compared an already-warm resident `v4.0.0` listener (port `18799`) against a fresh `v5.0.0` (`7986b28`) process (port `18895`), so raw peak private figures (`133.94` vs `105.44 MB`) are NOT a like-for-like RAM reduction. Following the final v5.0.0 memory audit, the C# listener eliminated eager `DibSurface.HashBuf` LOH allocations (replaced with a 64 KB SOH streaming `_scanBuf` and `Marshal.ReadInt32`), switched `diff_bbox` to a 4x downsampled 3-byte BGR grid (`~0.66 MB` at 1440p vs `14.75 MB` LOH), disposes `_winSurface` immediately after `PrintWindow` blit, and skips caching large `>64 KB` read-only responses in `_reqDedup`.*
 
 ### 0.2 Transport Comparison: SSH Linux->Win vs Local Windows (`v4.0.0` vs `v5.0.0`)
 
@@ -55,7 +54,7 @@ All 7 new `v5.0.0` live feature checks passed on Windows 11:
 | `wait_for_stable_frames_2` | PASS | 2 identical consecutive frames: CLI win_exec `264 ms`, MCP `388.7 ms` |
 | `shot_diff_bbox` | PASS | Drawn stroke `[1060,903,1500,943]` -> `diff_bbox=[1060,904,444,44]` (`ratio=0.0005`), static `0.0` |
 | `shot_redact_passwords` | PASS | `redacted_passwords=1`, `redact_incomplete=false`, win_exec `50 ms` |
-| `profile_realtime_mcp` | PASS | `6` tools, `7,332` chars (`~1,833` tok), cold `31.46 ms`, `960x540` JPEG `33.05 KB`, warm `130.84 ms` |
+| `profile_realtime_mcp` | PASS | `6` tools, `7,024` chars (`~1,756` tok), cold `31.46 ms`, `960x540` JPEG `33.05 KB`, warm `130.84 ms` |
 
 ### 0.4 13-Model GUI Agent Arena (`v4.0.0` vs `v5.0.0`, 78 Live Task Runs)
 
@@ -259,7 +258,7 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 | **Gen 4 (`v1.0.0`, ControlMaster)** | 27 KB C# `.exe` + `ssh -W` + `ControlMaster` + `batch` | 529 ms | ~600 ms | 1.05 s (JPEG) | 27 KB / ~8-24 MB |
 | **Gen 5 (`v2.5.0`, Persistent SSH)** | 97.0 KB C# `.exe` + Persistent `ssh -W` + v2-only HMAC | **61.7 ms** | **64.2 ms** | **167 ms (JPEG)** | 97.0 KB / ~24 MB active |
 | **Gen 6 (`v4.0.0`, `--local` TCP & Parallel MCP)** | 85.5 KB 6-file C# `.exe` (0 WPF) + `win_ssh_gui/mcp/` + Parallel Multi-Target + UIA Cache/Diff + Kill-Switch | **0.59 ms** | **1.11 ms** | **9.8 ms (JPEG)** | 85.5 KB / ~24 MB bridge RSS |
-| **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | **109.5 KB 7-file C# `.exe` (`0` Defender threats) + `--profile realtime` (`1.83K` tok) + UIA Patterns + `ensure_en_layout` + `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input** | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **144.4 ms** (1440p) / **130.8 ms** (realtime 960p) | **109.5 KB / `30.2 MB` fresh WS, `105.4 MB` peak private (`-21.3%`)** |
+| **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | **112.5 KB 7-file C# `.exe` + `--profile realtime` (`1.76K` tok) + UIA Patterns + `ensure_en_layout` + 4x BGR `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input + Zero-LOH Hash/Dedup Diet** | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **144.4 ms** (1440p) / **130.8 ms** (realtime 960p) | **112.5 KB / `30.2 MB` fresh WS, `20.7 MB` fresh Private** |
 
 ---
 

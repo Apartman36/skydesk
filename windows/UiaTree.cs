@@ -199,7 +199,18 @@ namespace WinSshGui
             return exact ? (isText ? 2 : 1) : (isText ? 4 : 3);
         }
 
-        private static bool TryExecuteElementPattern(IUIAutomationElement el, string patName, out bool attempted, out int hr)
+        private static bool TryMarkPatternAttempted(UiaWalkJob job, Stopwatch uiaSw, Dictionary<string, object> matchedEntry)
+        {
+            lock (job.Lk)
+            {
+                if (IsUiaExpired(job, uiaSw)) return false;
+                job.Ex.PatMatched = matchedEntry;
+                job.Ex.PatAttempted = true;
+                return true;
+            }
+        }
+
+        private static bool TryExecuteElementPattern(UiaWalkJob job, Stopwatch uiaSw, IUIAutomationElement el, string patName, Dictionary<string, object> matchedEntry, out bool attempted, out int hr)
         {
             attempted = false;
             hr = 0;
@@ -218,7 +229,7 @@ namespace WinSshGui
                 if (patName == "invoke")
                 {
                     IUIAutomationInvokePattern p = rawPat as IUIAutomationInvokePattern;
-                    if (p == null) return false;
+                    if (p == null || !TryMarkPatternAttempted(job, uiaSw, matchedEntry)) return false;
                     attempted = true;
                     hr = p.Invoke();
                     return hr == 0;
@@ -226,7 +237,7 @@ namespace WinSshGui
                 if (patName == "toggle")
                 {
                     IUIAutomationTogglePattern p = rawPat as IUIAutomationTogglePattern;
-                    if (p == null) return false;
+                    if (p == null || !TryMarkPatternAttempted(job, uiaSw, matchedEntry)) return false;
                     attempted = true;
                     hr = p.Toggle();
                     return hr == 0;
@@ -234,7 +245,7 @@ namespace WinSshGui
                 if (patName == "expand")
                 {
                     IUIAutomationExpandCollapsePattern p = rawPat as IUIAutomationExpandCollapsePattern;
-                    if (p == null) return false;
+                    if (p == null || !TryMarkPatternAttempted(job, uiaSw, matchedEntry)) return false;
                     attempted = true;
                     hr = p.Expand();
                     return hr == 0;
@@ -242,7 +253,7 @@ namespace WinSshGui
                 if (patName == "select")
                 {
                     IUIAutomationSelectionItemPattern p = rawPat as IUIAutomationSelectionItemPattern;
-                    if (p == null) return false;
+                    if (p == null || !TryMarkPatternAttempted(job, uiaSw, matchedEntry)) return false;
                     attempted = true;
                     hr = p.Select();
                     return hr == 0;
@@ -481,7 +492,17 @@ namespace WinSshGui
                     bool patLockTaken = false;
                     try
                     {
-                        if (job.Ex.AcquireInputLock) Monitor.Enter(_inputLock, ref patLockTaken);
+                        if (job.Ex.AcquireInputLock)
+                        {
+                            int remMs = job.ToMs - (int)uiaSw.ElapsedMilliseconds;
+                            if (remMs <= 0) { job.To = true; job.Tr = true; return true; }
+                            Monitor.TryEnter(_inputLock, remMs, ref patLockTaken);
+                            if (!patLockTaken || IsUiaExpired(job, uiaSw)) { job.To = true; job.Tr = true; return true; }
+                        }
+                        else if (IsUiaExpired(job, uiaSw))
+                        {
+                            return true;
+                        }
                         string abortCode = null, abortMsg = null;
                         if (IsLocked()) { abortCode = "locked"; abortMsg = "Locked"; }
                         else
@@ -507,11 +528,11 @@ namespace WinSshGui
                         {
                             bool attempted;
                             int patHr;
-                            bool invoked = TryExecuteElementPattern(bestPatEl, job.Ex.PatName, out attempted, out patHr);
+                            bool invoked = TryExecuteElementPattern(job, uiaSw, bestPatEl, job.Ex.PatName, bestPatEntry, out attempted, out patHr);
                             lock (job.Lk)
                             {
                                 job.Ex.PatMatched = bestPatEntry;
-                                job.Ex.PatAttempted = attempted;
+                                if (attempted) job.Ex.PatAttempted = true;
                                 job.Ex.PatInvoked = invoked;
                                 job.Ex.PatHr = patHr;
                             }

@@ -806,7 +806,7 @@ namespace WinSshGui
                 sel.Process = GetStr(sub, "process", "").Trim();
                 sel.Excl = GetStr(sub, "exclude_title", "").Trim();
                 sel.ExclProc = GetStr(sub, "exclude_process", "").Trim();
-                sel.Hwnd = GetLong(sub, "hwnd", 0L);
+                sel.Hwnd = ParseOptionalNonNegLong(sub, "hwnd");
                 string subRx = GetStr(sub, "title_regex", "").Trim();
                 if (!string.IsNullOrEmpty(subRx)) sel.Rx = CompileTitleRegex(subRx);
             }
@@ -816,9 +816,7 @@ namespace WinSshGui
             if (!string.IsNullOrEmpty(topExcl)) sel.Excl = topExcl;
             string topExclProc = GetStr(req, "exclude_process", "").Trim();
             if (!string.IsNullOrEmpty(topExclProc)) sel.ExclProc = topExclProc;
-            long topHwnd = GetLong(req, "hwnd", 0L);
-            if (topHwnd < 0L || sel.Hwnd < 0L)
-                throw new AgentException("invalid_argument", "hwnd must be >= 0", 0, 0);
+            long topHwnd = ParseOptionalNonNegLong(req, "hwnd");
             if (topHwnd > 0L) sel.Hwnd = topHwnd;
             string topRx = GetStr(req, "title_regex", "").Trim();
             if (!string.IsNullOrEmpty(topRx)) sel.Rx = CompileTitleRegex(topRx);
@@ -836,10 +834,8 @@ namespace WinSshGui
         private static bool VerifyTargetExpectations(IntPtr rh, IntPtr rw, uint pid, string hp, Dictionary<string, object> req, Dictionary<string, object> resp)
         {
             string expectProc = GetStr(req, "expect_process", "").Trim();
-            int expectPid = GetInt(req, "expect_pid", 0);
-            long expectHwnd = GetLong(req, "expect_hwnd", 0L);
-            if (expectPid < 0 || expectHwnd < 0L)
-                throw new AgentException("invalid_argument", "Invalid expect_pid/expect_hwnd", 0, 0);
+            int expectPid = ParseOptionalNonNegInt(req, "expect_pid");
+            long expectHwnd = ParseOptionalNonNegLong(req, "expect_hwnd");
             if (!string.IsNullOrEmpty(expectProc) &&
                 !string.Equals(NormalizeProcessName(hp), NormalizeProcessName(expectProc), StringComparison.OrdinalIgnoreCase))
             {
@@ -908,7 +904,7 @@ namespace WinSshGui
 
         private static bool CheckWindowBoundsForPoint(int x, int y, IntPtr fallbackHwnd, Dictionary<string, object> req, Dictionary<string, object> resp)
         {
-            long expH = GetLong(req, "expect_hwnd", 0L);
+            long expH = ParseOptionalNonNegLong(req, "expect_hwnd");
             IntPtr boundHwnd = (expH > 0L) ? new IntPtr(expH) : fallbackHwnd;
             Rectangle wr;
             if (boundHwnd != IntPtr.Zero && Win32.TryGetWindowRect(boundHwnd, out wr) && !wr.Contains(x, y))
@@ -926,8 +922,8 @@ namespace WinSshGui
             if (req != null && req.ContainsKey("strict_window_bounds"))
                 return GetBool(req, "strict_window_bounds");
             return !string.IsNullOrEmpty(GetStr(req, "expect_process", "").Trim()) ||
-                   GetInt(req, "expect_pid", 0) > 0 ||
-                   GetLong(req, "expect_hwnd", 0L) > 0L;
+                   ParseOptionalNonNegInt(req, "expect_pid") > 0 ||
+                   ParseOptionalNonNegLong(req, "expect_hwnd") > 0L;
         }
 
         private static bool PerformPointHitCheck(int x, int y, Dictionary<string, object> req, Dictionary<string, object> resp)
@@ -945,8 +941,8 @@ namespace WinSshGui
         private static bool CheckExpectProcessOnHwnd(IntPtr hwnd, Dictionary<string, object> req, Dictionary<string, object> resp)
         {
             string expectProc = GetStr(req, "expect_process", "").Trim();
-            int expectPid = GetInt(req, "expect_pid", 0);
-            long expectHwnd = GetLong(req, "expect_hwnd", 0L);
+            int expectPid = ParseOptionalNonNegInt(req, "expect_pid");
+            long expectHwnd = ParseOptionalNonNegLong(req, "expect_hwnd");
             if (string.IsNullOrEmpty(expectProc) && expectPid == 0 && expectHwnd == 0L) return true;
             IntPtr root = Win32.GetRootHwnd(hwnd);
             uint hitPid = Win32.GetWindowPid(root);

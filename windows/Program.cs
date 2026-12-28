@@ -29,7 +29,9 @@ namespace WinSshGui
         private static int _actCli = 0;
         private static readonly SemaphoreSlim _cSlots = new SemaphoreSlim(MAX_CONCURRENT_CLIENTS, MAX_CONCURRENT_CLIENTS);
         private static readonly object _inputLock = new object();
-        private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "blank_frame", "uniform_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "redact_incomplete", "pattern_used", "pattern_fallback", "annotation_id", "timed_out", "match", "warning" };
+        private static long _mutationSeq = 0;
+        private static readonly string[] BatchShotKeys = new string[] { "image", "frame_hash", "unchanged", "blank_frame", "uniform_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "redact_incomplete", "annotated", "annotation_id", "captured_window" };
+        private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "unchanged", "blank_frame", "uniform_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "redact_incomplete", "annotated", "annotation_id", "captured_window", "pattern_used", "pattern_fallback", "timed_out", "match", "warning" };
         private static readonly int CurPid;
         private static readonly int CurSid;
 
@@ -192,7 +194,8 @@ namespace WinSshGui
                 {
                     _capSurface.Dispose();
                     _winSurface.Dispose();
-                    _prevFrameBuf = null; _prevFrameW = 0; _prevFrameH = 0;
+                    _scanBuf = null;
+                    _prevFrameBuf = null; _prevFrameW = 0; _prevFrameH = 0; _prevFrameStep = 0;
                     if (_bFont != null) { try { _bFont.Dispose(); } catch (Exception) { } _bFont = null; }
                 }
             }
@@ -293,7 +296,11 @@ namespace WinSshGui
                                             {
                                                 resp = Dispatch(req, 0); resp["req_id"] = reqId;
                                                 rawJsonToWrite = SerializeResponse(json, resp);
-                                                _reqDedup.Complete(dedupEntry, rawJsonToWrite); dedupEntry = null;
+                                                if (!IsMutatingAction(action) && rawJsonToWrite.Length * 2 > 65536)
+                                                    _reqDedup.Abort(dedupEntry);
+                                                else
+                                                    _reqDedup.Complete(dedupEntry, rawJsonToWrite);
+                                                dedupEntry = null;
                                             }
                                             finally { if (dedupEntry != null) _reqDedup.Abort(dedupEntry); }
                                         }
@@ -423,11 +430,14 @@ namespace WinSshGui
 
             if (action == "ping")
             {
+                IntPtr fg = Win32.GetForegroundWindow();
                 resp["version"] = VERSION; resp["port"] = _port; resp["pid"] = CurPid;
                 resp["ram_mb"] = Win32.GetSelfRamMb();
                 resp["auth_v2_required"] = !_allowV1;
                 AttachSession(resp, sessionId, isActiveConsole);
-                resp["active_hwnd"] = Win32.GetForegroundWindow().ToInt64();
+                resp["active_hwnd"] = fg.ToInt64();
+                resp["active_window"] = Win32.GetWindowTitle(fg);
+                resp["mutation_seq"] = Interlocked.Read(ref _mutationSeq);
                 resp["layout_hash"] = ComputeLayoutHash(); resp["exec_ms"] = sw.ElapsedMilliseconds;
                 return resp;
             }
@@ -492,8 +502,9 @@ namespace WinSshGui
 
                     case "uia":
                         bool uiaTruncated, uiaTimedOut;
+                        long uiaMutSeq = Interlocked.Read(ref _mutationSeq);
                         resp["elements"] = GetUiaElements(IntPtr.Zero, GetInt(req, "max", 60), GetInt(req, "depth", 14), GetInt(req, "timeout_ms", 2500), out uiaTruncated, out uiaTimedOut);
-                        resp["truncated"] = uiaTruncated; resp["timed_out"] = uiaTimedOut; resp["uia_backend"] = "com_uia8"; resp["screen"] = GetScreenInfo(); resp["layout_hash"] = ComputeLayoutHash();
+                        resp["truncated"] = uiaTruncated; resp["timed_out"] = uiaTimedOut; resp["uia_backend"] = "com_uia8"; resp["mutation_seq"] = uiaMutSeq; resp["screen"] = GetScreenInfo(); resp["layout_hash"] = ComputeLayoutHash();
                         break;
 
                     case "wait_for":
@@ -576,7 +587,8 @@ namespace WinSshGui
                             clickPidBefore = Win32.GetWindowPid(clickFgBefore);
                             if (clickHp != null) HumanInput.JitterRectPoint(GetElRect(resp["matched"] as Dictionary<string, object>), clickX, clickY, clickHp, ref clickRng, out clickX, out clickY);
                         }
-                        else { clickX = GetInt(req, "x", 0); clickY = GetInt(req, "y", 0); }
+                        else if (!ReqInt(req, "x", out clickX) || !ReqInt(req, "y", out clickY))
+                        { Fail(resp, "invalid_argument", "click needs x,y or uia_index"); break; }
                         if (!PerformPointHitCheck(clickX, clickY, req, resp)) break;
                         bool cRb = GetBool(req, "right"), cDbl = GetBool(req, "double"), cMb = GetBool(req, "middle");
                         if (clickHp != null)
@@ -636,6 +648,13 @@ namespace WinSshGui
                             resp["pattern_hr"] = patEx.PatHr;
                             if (patEx.PatMatched != null) resp["matched"] = patEx.PatMatched;
                             if (cTimed) resp["timed_out"] = true;
+                            break;
+                        }
+                        if (patEx != null && cTimed)
+                        {
+                            Fail(resp, "wait_timeout", "UIA pattern walk timed out (fallback skipped)");
+                            if (patEx.PatMatched != null) resp["matched"] = patEx.PatMatched;
+                            resp["timed_out"] = true;
                             break;
                         }
                         if (patEx != null) resp["pattern_fallback"] = true;
@@ -716,7 +735,9 @@ namespace WinSshGui
 
                     case "scroll":
                         HumanProfile scrollHp = HumanInput.ParseProfile(req);
-                        int scrollX = GetInt(req, "x", 0), scrollY = GetInt(req, "y", 0);
+                        int scrollX, scrollY;
+                        if (!ReqInt(req, "x", out scrollX) || !ReqInt(req, "y", out scrollY))
+                        { Fail(resp, "invalid_argument", "scroll needs x,y"); break; }
                         if (!PerformPointHitCheck(scrollX, scrollY, req, resp)) break;
                         int scrollDy = GetInt(req, "delta", 0);
                         int scrollDx = GetInt(req, "delta_x", 0);
@@ -876,8 +897,8 @@ namespace WinSshGui
                         var stepsObj = req.ContainsKey("steps") ? req["steps"] as System.Collections.ArrayList : null;
                         if (stepsObj == null || stepsObj.Count > MAX_BATCH_STEPS) { Fail(resp, "invalid_argument", "Invalid steps"); break; }
                         string batchExpProc = GetStr(req, "expect_process", "").Trim();
-                        int batchExpPid = GetInt(req, "expect_pid", 0);
-                        long batchExpHwnd = GetLong(req, "expect_hwnd", 0L);
+                        int batchExpPid = ParseOptionalNonNegInt(req, "expect_pid");
+                        long batchExpHwnd = ParseOptionalNonNegLong(req, "expect_hwnd");
                         int paceMs = GetInt(req, "pace_ms", 0);
                         if (paceMs < 0 || paceMs > 5000)
                         { Fail(resp, "invalid_argument", "pace_ms must be 0..5000"); break; }
@@ -889,8 +910,6 @@ namespace WinSshGui
                         HumanProfile batchHp = HumanInput.ParseProfile(req);
                         long batchSeed;
                         bool hasBatchSeed = HumanInput.TryGetSeed(req, out batchSeed);
-                        if (batchExpPid < 0 || batchExpHwnd < 0L)
-                        { Fail(resp, "invalid_argument", "Invalid expect_pid/expect_hwnd"); break; }
                         int completedSteps = 0;
                         int failedStep = -1;
                         for (int vi = 0; vi < stepsObj.Count; vi++)
@@ -1026,7 +1045,14 @@ namespace WinSshGui
 
                                 completedSteps++;
                                 prevStepAct = stepAct;
-                                lastStepHadShot = r.ContainsKey("image");
+                                bool stepHasShot = r.ContainsKey("image") || r.ContainsKey("unchanged");
+                                lastStepHadShot = stepHasShot;
+                                if (stepHasShot)
+                                {
+                                    bool prevAnnot = resp.ContainsKey("annotated");
+                                    foreach (string sk in BatchShotKeys) resp.Remove(sk);
+                                    if (prevAnnot) { resp.Remove("elements"); resp.Remove("truncated"); }
+                                }
                                 foreach (string k in BatchCopyKeys)
                                     if (r.ContainsKey(k)) resp[k] = r[k];
                                 if (r.ContainsKey("elements")) { resp["elements"] = r["elements"]; if (r.ContainsKey("truncated")) resp["truncated"] = r["truncated"]; }
@@ -1078,6 +1104,8 @@ namespace WinSshGui
             }
             finally
             {
+                if (isMutating && batchDepth == 0 && !(action == "clipboard" && string.Equals(GetStr(req, "mode", "").Trim(), "get", StringComparison.OrdinalIgnoreCase)))
+                    Interlocked.Increment(ref _mutationSeq);
                 if (preserveFocus && savedUserFg != IntPtr.Zero && Win32.IsWindow(savedUserFg) && !Win32.IsIconic(savedUserFg) &&
                     !string.Equals(GetStr(resp, "error_code", ""), "user_interrupted", StringComparison.Ordinal))
                 {

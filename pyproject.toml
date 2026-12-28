@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "win-ssh-gui"
 version = "5.0.0"
-description = "Control any Windows 10/11 desktop locally (--local --auto-init) or over SSH - single 107.0 KB C# .exe (built-in csc.exe, 0 third-party pip deps), ~24 MB bridge RSS, native CUIAutomation8 patterns + 32bpp DIB/PrintWindow, hardware kill-switch, CLI + 14/7/6-tool (full/core/realtime) MCP server"
+description = "Control any Windows 10/11 desktop locally (--local --auto-init) or over SSH - single 112.5 KB C# .exe (built-in csc.exe, 0 third-party pip deps), ~24 MB bridge RSS, native CUIAutomation8 patterns + 32bpp DIB/PrintWindow, hardware kill-switch, CLI + 14/7/6-tool (full/core/realtime) MCP server"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
