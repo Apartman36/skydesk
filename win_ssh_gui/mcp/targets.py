@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import sys
 import threading
 from pathlib import Path
 
@@ -111,6 +112,9 @@ def _check_path_ancestors_no_symlinks(path: Path, field_name: str) -> None:
             stop_roots.add(os.path.normcase(str(base.resolve())))
         except OSError:
             pass
+    if sys.platform == "darwin":
+        for mac_root in ("/tmp", "/private/tmp", "/var", "/private/var"):
+            stop_roots.add(mac_root)
     lad = os.environ.get("LOCALAPPDATA", "")
     if lad:
         stop_roots.add(os.path.normcase(lad))

@@ -216,8 +216,12 @@ def _ensure_path_no_reparse_points(path: Path) -> None:
     for base in (Path.home(), Path(tempfile.gettempdir())):
         try:
             stop_roots.add(os.path.normcase(str(base)))
+            stop_roots.add(os.path.normcase(str(base.resolve())))
         except Exception:
             pass
+    if sys.platform == "darwin":
+        for mac_root in ("/tmp", "/private/tmp", "/var", "/private/var"):
+            stop_roots.add(mac_root)
     lad = os.environ.get("LOCALAPPDATA", "")
     if lad:
         stop_roots.add(os.path.normcase(lad))
@@ -457,11 +461,11 @@ def _ensure_secure_socket_dir(base: Path) -> bool:
         return False
 
 
-_CONTROL_PATH_MAX_EXPANDED_BYTES = 88
+_CONTROL_PATH_MAX_EXPANDED_BYTES = 84
 
 
 def _control_dir_fits_unix_path(base: Path) -> bool:
-    """Ensure base + '/%C' (40-char hash) leaves headroom for OpenSSH atomic bind suffix under 104B/108B sun_path."""
+    """Ensure base + '/%C' (40-char hash) leaves headroom for OpenSSH 17B atomic bind suffix under 104B macOS / 108B Linux sun_path."""
     expanded = f"{base}/{'0' * 40}"
     return len(expanded.encode("utf-8")) <= _CONTROL_PATH_MAX_EXPANDED_BYTES
 
@@ -2066,6 +2070,15 @@ def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
     claude_cmd = "claude mcp add skydesk -- uvx " + quoted_args
     codex_cmd = "codex mcp add skydesk -- uvx " + quoted_args
 
+    if is_local:
+        claude_desktop_path = "%APPDATA%\\Claude\\claude_desktop_config.json"
+    elif sys.platform == "darwin":
+        claude_desktop_path = "~/Library/Application Support/Claude/claude_desktop_config.json"
+    elif _is_windows():
+        claude_desktop_path = "%APPDATA%\\Claude\\claude_desktop_config.json"
+    else:
+        claude_desktop_path = "~/.config/Claude/claude_desktop_config.json"
+
     return {
         "ok": True,
         "action": "mcp-config",
@@ -2085,7 +2098,7 @@ def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
                 "config": json_block,
             },
             "claude_desktop": {
-                "config_path": "%APPDATA%\\Claude\\claude_desktop_config.json" if is_local else "~/Library/Application Support/Claude/claude_desktop_config.json",
+                "config_path": claude_desktop_path,
                 "config": json_block,
             },
             "claude": {

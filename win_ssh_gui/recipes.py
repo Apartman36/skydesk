@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,9 @@ def _check_dir_no_symlinks(raw_dir: Path) -> None:
             stop_roots.add(os.path.normcase(str(p.resolve())))
         except OSError:
             pass
+    if sys.platform == "darwin":
+        for mac_root in ("/tmp", "/private/tmp", "/var", "/private/var"):
+            stop_roots.add(mac_root)
     if os.environ.get("LOCALAPPDATA"):
         stop_roots.add(os.path.normcase(os.environ["LOCALAPPDATA"]))
     cur = abs_dir.parent

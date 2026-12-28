@@ -1176,7 +1176,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("finally", icon_body)
         self.assertIn("Win32.DestroyIcon(hIcon)", icon_body)
 
-        # 4. 4 visual states, WDA_EXCLUDEFROMCAPTURE ON by default, DWM dark mode, Per-Monitor DPI
+        # 4. 4 visual states, WDA_EXCLUDEFROMCAPTURE ON by default, DWM Fluent 2 Glass & Per-Monitor DPI
         for tok in (
             "STATE_IDLE = 0",
             "STATE_ACTIVE = 1",
@@ -1185,15 +1185,15 @@ class TestCSharpV20Audit(unittest.TestCase):
             "WDA_EXCLUDEFROMCAPTURE = 0x00000011u",
             "if (!_allowCapture)",
             "Win32.SetWindowDisplayAffinity(Handle, TrayUi.WDA_EXCLUDEFROMCAPTURE)",
-            "Win32.DwmSetWindowAttribute(Handle, 20, ref dark, 4)",
+            "Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, 4)",
             "Win32.DwmSetWindowAttribute(Handle, 19, ref dark, 4)",
             "AutoScaleMode = AutoScaleMode.None;",
             "WM_DPICHANGED = 0x02E0u",
             "Win32.GetDpiForWindow(hwnd)",
             "ApplyDpiLayout(",
             "GraphicsUnit.Pixel",
-            "ActionFeedBox : ListBox",
-            "DrawMode.OwnerDrawFixed",
+            "PixelFormat.Format32bppPArgb",
+            "TextRenderingHint.AntiAliasGridFit",
         ):
             with self.subTest(ui_tok=tok):
                 self.assertIn(tok, tray_src)
@@ -1288,8 +1288,75 @@ class TestCSharpV20Audit(unittest.TestCase):
         # P1-5: ControlPanelForm.Dispose must call base.Dispose(disposing) BEFORE DisposeFonts()
         cf_idx = tray_src.find("internal sealed class ControlPanelForm")
         cf_disp_idx = tray_src.find("protected override void Dispose(bool disposing)", cf_idx)
-        cf_disp = tray_src[cf_disp_idx:cf_disp_idx + 400]
+        cf_disp = tray_src[cf_disp_idx:cf_disp_idx + 600]
         self.assertTrue(0 < cf_disp.find("base.Dispose(disposing);") < cf_disp.find("DisposeFonts();"))
+
+    def test_v510_fluent2_glass_themes_and_win10_win11_invariants(self):
+        tray_src = self.cs_files["TrayUi.cs"]
+        win_src = self.cs_files["WindowManager.cs"]
+
+        # 1. Accurate OS build detection via ntdll!RtlGetVersion (never Environment.OSVersion.Version)
+        self.assertNotIn("Environment.OSVersion", self.src, "Must use RtlGetVersion instead of manifest-shimmed Environment.OSVersion")
+        for tok in (
+            '[DllImport("ntdll.dll")] public static extern int RtlGetVersion(ref RTL_OSVERSIONINFOW v);',
+            "public struct RTL_OSVERSIONINFOW",
+            "public static uint GetWindowsBuildNumber()",
+            "DWMWA_USE_IMMERSIVE_DARK_MODE = 20",
+            "DWMWA_WINDOW_CORNER_PREFERENCE = 33",
+            "DWMWA_BORDER_COLOR = 34",
+            "DWMWA_SYSTEMBACKDROP_TYPE = 38",
+            "DwmExtendFrameIntoClientArea(",
+            "ReleaseCapture(",
+        ):
+            with self.subTest(win_tok=tok):
+                self.assertIn(tok, win_src)
+
+        # 2. Win11 (22000+ / 22621+ Acrylic + Mica fallback) & Win10 graceful fallback + env test flag
+        for tok in (
+            "SKYDESK_TRAY_WIN10_FALLBACK",
+            "Win32.GetWindowsBuildNumber()",
+            "_isWin11 = (_osBuild >= 22000u);",
+            "if (_osBuild >= 22621u)",
+            "Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, 4)",
+            "Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_BORDER_COLOR, ref borderCol, 4)",
+            "Win32.DwmExtendFrameIntoClientArea(Handle, ref margins)",
+            "Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_SYSTEMBACKDROP_TYPE, ref acrylic, 4)",
+            "Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_SYSTEMBACKDROP_TYPE, ref mica, 4)",
+            "UpdateWin10Region()",
+            "0x00020000",  # CS_DROPSHADOW on Win10
+        ):
+            with self.subTest(dwm_tok=tok):
+                self.assertIn(tok, tray_src)
+
+        # 3. Dark & Light TrayTheme auto-detection from AppsUseLightTheme + instant header toggle + frameless Fluent 2 UI
+        for tok in (
+            "class TrayTheme",
+            "AppsUseLightTheme",
+            "DetectSystemDarkTheme()",
+            "public static readonly TrayTheme Dark",
+            "public static readonly TrayTheme Light",
+            "HIT_THEME",
+            "DrawThemeToggleButton(",
+            "_ctx.IsDarkTheme = !_ctx.IsDarkTheme;",
+            "FormBorderStyle = FormBorderStyle.None;",
+            "Win32.ReleaseCapture();",
+            "WM_NCLBUTTONDOWN",
+            "WM_ERASEBKGND",
+            "DrawBrandLogo(",
+            "DrawStatusPill(",
+            "DrawPauseTile(",
+            "DrawReadOnlyTile(",
+            "DrawSegmentedProfile(",
+            "DrawActivityFeed(",
+            '"Segoe UI Variable Display"',
+            '"Segoe UI Variable Text"',
+            '"Cascadia Mono"',
+            "_surface.Ensure(w, h);",
+            "Win32.BitBlt(hdc, 0, 0, w, h, _surface.Hdc",
+            "_surface.Dispose();",
+        ):
+            with self.subTest(fluent_tok=tok):
+                self.assertIn(tok, tray_src)
 
 
 if __name__ == "__main__":

@@ -2,11 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace WinSshGui
 {
@@ -116,8 +119,10 @@ namespace WinSshGui
         public const int STATE_PAUSED = 2;
         public const int STATE_READONLY = 3;
 
-        public const uint WM_CANCELMODE = 0x001Fu;
+        public const uint WM_ERASEBKGND = 0x0014u;
         public const uint WM_ENDSESSION = 0x0016u;
+        public const uint WM_CANCELMODE = 0x001Fu;
+        public const uint WM_NCLBUTTONDOWN = 0x00A1u;
         public const uint WM_DPICHANGED = 0x02E0u;
         public const uint WM_TRAY_STATE = 0x8001u;
         public const uint WM_TRAY_SHOW = 0x8002u;
@@ -164,12 +169,18 @@ namespace WinSshGui
             Interlocked.Exchange(ref _notifiedActive, 0);
         }
 
-        private static bool IsTruthyEnv(string name)
+        internal static bool IsTruthyEnv(string name)
         {
             string v = Environment.GetEnvironmentVariable(name);
             if (string.IsNullOrEmpty(v)) return false;
             string s = v.Trim().ToLowerInvariant();
             return s != "0" && s != "false" && s != "no" && s != "off";
+        }
+
+        internal static uint GetEffectiveOsBuild()
+        {
+            if (IsTruthyEnv("SKYDESK_TRAY_WIN10_FALLBACK")) return 19045u;
+            return Win32.GetWindowsBuildNumber();
         }
 
         public static bool CanHostTrayUi()
@@ -371,10 +382,139 @@ namespace WinSshGui
         }
     }
 
+    internal sealed class TrayTheme
+    {
+        public readonly bool IsDark;
+        public readonly Color BaseGlass;
+        public readonly Color BaseOpaque;
+        public readonly Color OuterBorder;
+        public readonly Color OuterBorderOpaque;
+        public readonly int DwmBorderColorRef;
+        public readonly Color Divider;
+        public readonly Color CardFill;
+        public readonly Color CardFillOpaque;
+        public readonly Color CardBorder;
+        public readonly Color TileFill;
+        public readonly Color TileHover;
+        public readonly Color TilePressed;
+        public readonly Color TileBorder;
+        public readonly Color TileBorderHover;
+        public readonly Color WellFill;
+        public readonly Color WellFillOpaque;
+        public readonly Color WellBorder;
+        public readonly Color ChipSelFill;
+        public readonly Color ChipSelText;
+        public readonly Color Accent;
+        public readonly Color AccentHover;
+        public readonly Color AccentText;
+        public readonly Color Emerald;
+        public readonly Color EmeraldBg;
+        public readonly Color EmeraldBorder;
+        public readonly Color Coral;
+        public readonly Color CoralBg;
+        public readonly Color CoralBorder;
+        public readonly Color PausedTileFill;
+        public readonly Color PausedTileHover;
+        public readonly Color Amber;
+        public readonly Color AmberBg;
+        public readonly Color AmberBorder;
+        public readonly Color TextPrimary;
+        public readonly Color TextSecondary;
+        public readonly Color TextMuted;
+        public readonly Color ToggleTrackOff;
+        public readonly Color ToggleBorderOff;
+        public readonly Color ToggleKnobOff;
+        public readonly Color ToggleKnobOn;
+        public readonly Color IconBtnHover;
+        public readonly Color ScrollThumb;
+        public readonly Color MenuBg;
+        public readonly Color MenuSel;
+        public readonly Color MenuBorder;
+        public readonly Color MenuText;
+        public readonly Color MenuMuted;
+
+        private static Color C(uint argb) { return Color.FromArgb(unchecked((int)argb)); }
+
+        private TrayTheme(bool isDark)
+        {
+            IsDark = isDark;
+            if (isDark)
+            {
+                BaseGlass = C(0xAC0F172Au); BaseOpaque = C(0xFF0F172Au);
+                OuterBorder = C(0x2EFFFFFFu); OuterBorderOpaque = C(0xFF334155u);
+                DwmBorderColorRef = 0x00543B2B; Divider = C(0x1CFFFFFFu);
+                CardFill = C(0x80162033u); CardFillOpaque = C(0xFF162033u); CardBorder = C(0x28FFFFFFu);
+                TileFill = C(0x7A1E2C44u); TileHover = C(0xA52C3E5Cu); TilePressed = C(0xBE182438u);
+                TileBorder = C(0x2CFFFFFFu); TileBorderHover = C(0x58FFFFFFu);
+                WellFill = C(0xA4090F1Cu); WellFillOpaque = C(0xFF0A101Cu); WellBorder = C(0x22FFFFFFu);
+                ChipSelFill = C(0xA8104266u); ChipSelText = C(0xFFF0F9FFu);
+                Accent = C(0xFF38BDF8u); AccentHover = C(0xFF60CDFCu); AccentText = C(0xFF071928u);
+                Emerald = C(0xFF34D399u); EmeraldBg = C(0xA010382Eu); EmeraldBorder = C(0xB92A8666u);
+                Coral = C(0xFFF87171u); CoralBg = C(0xA54C151Cu); CoralBorder = C(0xC3DC4444u);
+                PausedTileFill = C(0xAF7F1D1Du); PausedTileHover = C(0xCD992424u);
+                Amber = C(0xFFFBBF24u); AmberBg = C(0xA04A300Cu); AmberBorder = C(0xC3D97706u);
+                TextPrimary = C(0xFFF8FAFCu); TextSecondary = C(0xFFCBD5E1u); TextMuted = C(0xFF94A3B8u);
+                ToggleTrackOff = C(0x960F172Au); ToggleBorderOff = C(0x9694A3B8u);
+                ToggleKnobOff = C(0xFFCBD5E1u); ToggleKnobOn = C(0xFF0F172Au);
+                IconBtnHover = C(0x24FFFFFFu); ScrollThumb = C(0x6E94A3B8u);
+                MenuBg = C(0xFF162033u); MenuSel = C(0xFF273752u); MenuBorder = C(0xFF334155u);
+                MenuText = C(0xFFF8FAFCu); MenuMuted = C(0xFF94A3B8u);
+            }
+            else
+            {
+                BaseGlass = C(0xCEF4F7FBu); BaseOpaque = C(0xFFF4F7FBu);
+                OuterBorder = C(0xD7CBD5E1u); OuterBorderOpaque = C(0xFFCBD5E1u);
+                DwmBorderColorRef = 0x00E1D5CB; Divider = C(0x220F172Au);
+                CardFill = C(0xDAFFFFFFu); CardFillOpaque = C(0xFFFFFFFFu); CardBorder = C(0xE1CBD5E1u);
+                TileFill = C(0xE4F8FAFCu); TileHover = C(0xF5EEF4FAu); TilePressed = C(0xF5E2E8F0u);
+                TileBorder = C(0xE6CBD5E1u); TileBorderHover = C(0xFF94A3B8u);
+                WellFill = C(0xD6EDF2F7u); WellFillOpaque = C(0xFFEDF2F7u); WellBorder = C(0xE1CBD5E1u);
+                ChipSelFill = C(0xE8E0F2FEu); ChipSelText = C(0xFF0369A1u);
+                Accent = C(0xFF0284C7u); AccentHover = C(0xFF0369A1u); AccentText = C(0xFFFFFFFFu);
+                Emerald = C(0xFF059669u); EmeraldBg = C(0xE8D1FAE5u); EmeraldBorder = C(0xFF6EE7B7u);
+                Coral = C(0xFFDC2626u); CoralBg = C(0xECFEE2E2u); CoralBorder = C(0xFFF87171u);
+                PausedTileFill = C(0xECFEE2E2u); PausedTileHover = C(0xF8FECACAu);
+                Amber = C(0xFFD97706u); AmberBg = C(0xECFEF3C7u); AmberBorder = C(0xFFFBBF24u);
+                TextPrimary = C(0xFF0F172Au); TextSecondary = C(0xFF334155u); TextMuted = C(0xFF475569u);
+                ToggleTrackOff = C(0xDCE2E8F0u); ToggleBorderOff = C(0xFF94A3B8u);
+                ToggleKnobOff = C(0xFF475569u); ToggleKnobOn = C(0xFFFFFFFFu);
+                IconBtnHover = C(0x160F172Au); ScrollThumb = C(0x7864748Bu);
+                MenuBg = C(0xFFFAFBFDu); MenuSel = C(0xFFE0F2FEu); MenuBorder = C(0xFFCBD5E1u);
+                MenuText = C(0xFF0F172Au); MenuMuted = C(0xFF64748Bu);
+            }
+        }
+
+        public static readonly TrayTheme Dark = new TrayTheme(true);
+        public static readonly TrayTheme Light = new TrayTheme(false);
+
+        public static TrayTheme ForMode(bool isDark) { return isDark ? Dark : Light; }
+
+        public static bool DetectSystemDarkTheme()
+        {
+            string envTheme = Environment.GetEnvironmentVariable("SKYDESK_TRAY_THEME");
+            if (!string.IsNullOrEmpty(envTheme))
+            {
+                string t = envTheme.Trim().ToLowerInvariant();
+                if (t == "light") return false;
+                if (t == "dark") return true;
+            }
+            try
+            {
+                object val = Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme",
+                    null);
+                if (val is int) return ((int)val) == 0;
+            }
+            catch (Exception) { }
+            return true;
+        }
+    }
+
     internal static class TrayIconRenderer
     {
-        public static readonly Color ColIdle = Color.FromArgb(14, 165, 233);      // #0EA5E9
-        public static readonly Color ColActive = Color.FromArgb(16, 185, 129);    // #10B981
+        public static readonly Color ColIdle = Color.FromArgb(56, 189, 248);      // #38BDF8
+        public static readonly Color ColActive = Color.FromArgb(52, 211, 153);    // #34D399
         public static readonly Color ColPaused = Color.FromArgb(239, 68, 68);     // #EF4444
         public static readonly Color ColReadOnly = Color.FromArgb(245, 158, 11);  // #F59E0B
         private static readonly Color ColDarkBg = Color.FromArgb(15, 23, 42);     // #0F172A
@@ -397,9 +537,11 @@ namespace WinSshGui
             }
         }
 
-        private static GraphicsPath CreateRoundedRectPath(float x, float y, float w, float h, float r)
+        public static GraphicsPath CreateRoundedRectPath(float x, float y, float w, float h, float r)
         {
-            float d = r * 2f;
+            float maxR = Math.Min(w, h) * 0.5f;
+            float rad = r > maxR ? maxR : (r < 0.5f ? 0.5f : r);
+            float d = rad * 2f;
             GraphicsPath gp = new GraphicsPath();
             gp.AddArc(x, y, d, d, 180f, 90f);
             gp.AddArc(x + w - d, y, d, d, 270f, 90f);
@@ -407,6 +549,70 @@ namespace WinSshGui
             gp.AddArc(x, y + h - d, d, d, 90f, 90f);
             gp.CloseFigure();
             return gp;
+        }
+
+        public static void DrawBrandLogo(Graphics g, RectangleF rc, bool isDark)
+        {
+            float s = rc.Width / 38f;
+            using (GraphicsPath bgPath = CreateRoundedRectPath(rc.X, rc.Y, rc.Width, rc.Height, 9f * s))
+            using (LinearGradientBrush bgBr = new LinearGradientBrush(
+                rc,
+                Color.FromArgb(255, 22, 37, 64),
+                Color.FromArgb(255, 11, 20, 38),
+                LinearGradientMode.Vertical))
+            using (Pen bdPen = new Pen(isDark ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(55, 15, 23, 42), Math.Max(1f, 1.1f * s)))
+            {
+                g.FillPath(bgBr, bgPath);
+                g.DrawPath(bdPen, bgPath);
+            }
+
+            // Inner white desktop window outline with solid top bar & two dots
+            float wx = rc.X + 7.5f * s;
+            float wy = rc.Y + 8.5f * s;
+            float ww = 21.5f * s;
+            float wh = 18.0f * s;
+            float wr = 3.2f * s;
+            float barH = 4.8f * s;
+
+            using (GraphicsPath winPath = CreateRoundedRectPath(wx, wy, ww, wh, wr))
+            using (Pen winPen = new Pen(ColFrame, Math.Max(1.3f, 1.6f * s)))
+            {
+                g.DrawPath(winPen, winPath);
+            }
+            using (GraphicsPath barPath = new GraphicsPath())
+            {
+                float d = wr * 2f;
+                barPath.AddArc(wx, wy, d, d, 180f, 90f);
+                barPath.AddArc(wx + ww - d, wy, d, d, 270f, 90f);
+                barPath.AddLine(wx + ww, wy + barH, wx, wy + barH);
+                barPath.CloseFigure();
+                using (SolidBrush barBr = new SolidBrush(ColFrame))
+                    g.FillPath(barBr, barPath);
+            }
+            using (SolidBrush dotBr = new SolidBrush(Color.FromArgb(255, 16, 28, 48)))
+            {
+                float dotSz = 2.0f * s;
+                g.FillEllipse(dotBr, wx + 2.8f * s, wy + 1.5f * s, dotSz, dotSz);
+                g.FillEllipse(dotBr, wx + 6.2f * s, wy + 1.5f * s, dotSz, dotSz);
+            }
+
+            // Cutout halo + luminous sky-blue paper-plane cursor at bottom-right
+            PointF[] plane = new PointF[]
+            {
+                new PointF(rc.X + 31.6f * s, rc.Y + 17.6f * s),
+                new PointF(rc.X + 17.2f * s, rc.Y + 23.6f * s),
+                new PointF(rc.X + 23.2f * s, rc.Y + 26.0f * s),
+                new PointF(rc.X + 25.8f * s, rc.Y + 32.0f * s),
+            };
+            using (Pen haloPen = new Pen(Color.FromArgb(255, 13, 24, 44), Math.Max(2.2f, 3.0f * s)))
+            {
+                haloPen.LineJoin = LineJoin.Round;
+                g.DrawPolygon(haloPen, plane);
+            }
+            using (SolidBrush planeBr = new SolidBrush(ColIdle))
+                g.FillPolygon(planeBr, plane);
+            using (Pen creasePen = new Pen(Color.FromArgb(180, 12, 74, 110), Math.Max(0.8f, 0.9f * s)))
+                g.DrawLine(creasePen, plane[0], plane[2]);
         }
 
         public static Icon RenderStateIcon(int state, int size)
@@ -417,7 +623,7 @@ namespace WinSshGui
             else if (state == TrayUi.STATE_PAUSED) accent = ColPaused;
             else if (state == TrayUi.STATE_READONLY) accent = ColReadOnly;
 
-            using (Bitmap bmp = new Bitmap(px, px, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (Bitmap bmp = new Bitmap(px, px, PixelFormat.Format32bppArgb))
             {
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
@@ -436,7 +642,6 @@ namespace WinSshGui
 
                     if (state == TrayUi.STATE_PAUSED)
                     {
-                        // Solid red badge inner tint + crisp white pause bars "||" for colorblind accessibility
                         using (GraphicsPath inner = CreateRoundedRectPath(2.0f * s, 2.0f * s, 12.0f * s, 12.0f * s, 2.4f * s))
                         using (SolidBrush redBr = new SolidBrush(ColPaused))
                             g.FillPath(redBr, inner);
@@ -448,7 +653,6 @@ namespace WinSshGui
                     }
                     else
                     {
-                        // Simplified SkyDesk viewport frame + geometric cursor wing
                         using (Pen framePen = new Pen(ColFrame, Math.Max(1.2f, 1.45f * s)))
                         {
                             framePen.StartCap = LineCap.Round;
@@ -580,130 +784,38 @@ namespace WinSshGui
         }
     }
 
-    internal sealed class DarkColorTable : ProfessionalColorTable
+    internal sealed class ThemedColorTable : ProfessionalColorTable
     {
-        private static readonly Color Bg = Color.FromArgb(30, 41, 59);
-        private static readonly Color Sel = Color.FromArgb(51, 65, 85);
-        private static readonly Color Border = Color.FromArgb(71, 85, 105);
-
-        public override Color ToolStripDropDownBackground { get { return Bg; } }
-        public override Color ImageMarginGradientBegin { get { return Bg; } }
-        public override Color ImageMarginGradientMiddle { get { return Bg; } }
-        public override Color ImageMarginGradientEnd { get { return Bg; } }
-        public override Color MenuBorder { get { return Border; } }
-        public override Color MenuItemBorder { get { return Color.FromArgb(14, 165, 233); } }
-        public override Color MenuItemSelected { get { return Sel; } }
-        public override Color MenuItemSelectedGradientBegin { get { return Sel; } }
-        public override Color MenuItemSelectedGradientEnd { get { return Sel; } }
-        public override Color SeparatorDark { get { return Border; } }
-        public override Color SeparatorLight { get { return Bg; } }
-        public override Color CheckBackground { get { return Color.FromArgb(14, 165, 233); } }
-        public override Color CheckSelectedBackground { get { return Color.FromArgb(56, 189, 248); } }
+        private readonly TrayTheme _t;
+        public ThemedColorTable(TrayTheme t) { _t = t; }
+        public override Color ToolStripDropDownBackground { get { return _t.MenuBg; } }
+        public override Color ImageMarginGradientBegin { get { return _t.MenuBg; } }
+        public override Color ImageMarginGradientMiddle { get { return _t.MenuBg; } }
+        public override Color ImageMarginGradientEnd { get { return _t.MenuBg; } }
+        public override Color MenuBorder { get { return _t.MenuBorder; } }
+        public override Color MenuItemBorder { get { return _t.Accent; } }
+        public override Color MenuItemSelected { get { return _t.MenuSel; } }
+        public override Color MenuItemSelectedGradientBegin { get { return _t.MenuSel; } }
+        public override Color MenuItemSelectedGradientEnd { get { return _t.MenuSel; } }
+        public override Color SeparatorDark { get { return _t.MenuBorder; } }
+        public override Color SeparatorLight { get { return _t.MenuBg; } }
+        public override Color CheckBackground { get { return _t.Accent; } }
+        public override Color CheckSelectedBackground { get { return _t.AccentHover; } }
     }
 
-    internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+    internal sealed class ThemedMenuRenderer : ToolStripProfessionalRenderer
     {
-        public DarkMenuRenderer() : base(new DarkColorTable()) { RoundedEdges = false; }
+        private readonly TrayTheme _t;
+        public ThemedMenuRenderer(TrayTheme t) : base(new ThemedColorTable(t)) { _t = t; RoundedEdges = false; }
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = e.Item.Enabled ? Color.FromArgb(248, 250, 252) : Color.FromArgb(148, 163, 184);
+            e.TextColor = e.Item.Enabled ? _t.MenuText : _t.MenuMuted;
             base.OnRenderItemText(e);
         }
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
-            e.ArrowColor = Color.FromArgb(148, 163, 184);
+            e.ArrowColor = _t.MenuMuted;
             base.OnRenderArrow(e);
-        }
-    }
-
-    internal sealed class DarkCardPanel : Panel
-    {
-        private static readonly Color BorderCol = Color.FromArgb(51, 65, 85);
-
-        public DarkCardPanel()
-        {
-            DoubleBuffered = true;
-            BackColor = Color.FromArgb(30, 41, 59);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            using (Pen p = new Pen(BorderCol, 1f))
-            {
-                e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
-            }
-        }
-    }
-
-    internal sealed class ActionFeedBox : ListBox
-    {
-        private static readonly Color BgCol = Color.FromArgb(11, 18, 32);
-        private static readonly Color AltBgCol = Color.FromArgb(15, 23, 42);
-        private static readonly Color ColTime = Color.FromArgb(100, 116, 139);
-        private static readonly Color ColAct = Color.FromArgb(248, 250, 252);
-        private static readonly Color ColMs = Color.FromArgb(148, 163, 184);
-        private static readonly Color ColOk = Color.FromArgb(16, 185, 129);
-        private static readonly Color ColErr = Color.FromArgb(239, 68, 68);
-        private float _scale = 1.0f;
-
-        public ActionFeedBox()
-        {
-            DrawMode = DrawMode.OwnerDrawFixed;
-            BorderStyle = BorderStyle.None;
-            IntegralHeight = false;
-            BackColor = BgCol;
-            ForeColor = ColAct;
-            SelectionMode = SelectionMode.None;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        }
-
-        public void SetScale(float scale)
-        {
-            _scale = scale;
-            ItemHeight = Math.Max(16, (int)Math.Round(20.0f * scale));
-        }
-
-        private int S(int px) { return (int)Math.Round(px * _scale); }
-
-        protected override void OnDrawItem(DrawItemEventArgs e)
-        {
-            Color rowBg = (e.Index >= 0 && (e.Index & 1) == 1) ? AltBgCol : BgCol;
-            using (SolidBrush br = new SolidBrush(rowBg))
-                e.Graphics.FillRectangle(br, e.Bounds);
-
-            if (e.Index < 0 || e.Index >= Items.Count) return;
-            object item = Items[e.Index];
-            TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
-
-            ActionLogEntry entry = item as ActionLogEntry;
-            if (entry == null)
-            {
-                Rectangle emptyRc = new Rectangle(e.Bounds.X + S(6), e.Bounds.Y, Math.Max(10, e.Bounds.Width - S(12)), e.Bounds.Height);
-                TextRenderer.DrawText(e.Graphics, item.ToString(), Font, emptyRc, ColTime, flags);
-                return;
-            }
-
-            DateTime local = new DateTime(entry.UtcTicks, DateTimeKind.Utc).ToLocalTime();
-            string ts = local.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-            string ms = entry.ExecMs.ToString(CultureInfo.InvariantCulture) + "ms";
-            string st = entry.Ok ? "OK" : ("ERR " + (entry.ShortErr ?? "err"));
-
-            int x = e.Bounds.X + S(6);
-            int y = e.Bounds.Y;
-            int h = e.Bounds.Height;
-            int wTime = S(66);
-            int wAct = S(116);
-            int wMs = S(58);
-            int wSt = Math.Max(S(50), e.Bounds.Width - (wTime + wAct + wMs + S(18)));
-
-            TextRenderer.DrawText(e.Graphics, ts, Font, new Rectangle(x, y, wTime, h), ColTime, flags);
-            x += wTime + S(4);
-            TextRenderer.DrawText(e.Graphics, entry.Action, Font, new Rectangle(x, y, wAct, h), ColAct, flags);
-            x += wAct + S(4);
-            TextRenderer.DrawText(e.Graphics, ms, Font, new Rectangle(x, y, wMs, h), ColMs, flags | TextFormatFlags.Right);
-            x += wMs + S(8);
-            TextRenderer.DrawText(e.Graphics, st, Font, new Rectangle(x, y, wSt, h), entry.Ok ? ColOk : ColErr, flags);
         }
     }
 
@@ -756,6 +868,7 @@ namespace WinSshGui
         private int _lastVisualState = -1;
         private bool _shutDown = false;
         private string _selectedProfile = "core";
+        private bool _isDarkTheme;
 
         public string SelectedProfile
         {
@@ -763,10 +876,21 @@ namespace WinSshGui
             set { _selectedProfile = value; }
         }
 
+        public bool IsDarkTheme
+        {
+            get { return _isDarkTheme; }
+            set
+            {
+                _isDarkTheme = value;
+                ApplyMenuTheme();
+            }
+        }
+
         public TrayContext(int port, bool allowCapture)
         {
             _port = port;
             _allowCapture = allowCapture;
+            _isDarkTheme = TrayTheme.DetectSystemDarkTheme();
 
             try
             {
@@ -778,10 +902,8 @@ namespace WinSshGui
                 _windowIcon = TrayIconRenderer.RenderStateIcon(TrayUi.STATE_IDLE, 32);
 
                 _menu = new ContextMenuStrip();
-                _menu.Renderer = new DarkMenuRenderer();
                 _menu.ShowImageMargin = true;
-                _menu.BackColor = Color.FromArgb(30, 41, 59);
-                _menu.ForeColor = Color.FromArgb(248, 250, 252);
+                ApplyMenuTheme();
 
                 ToolStripMenuItem miOpen = new ToolStripMenuItem("Open Control Panel");
                 _boldMenuFont = new Font(miOpen.Font, FontStyle.Bold);
@@ -817,7 +939,7 @@ namespace WinSshGui
                     miCopy.DropDownItems.Add(sub);
                 }
 
-                _miStatus = new ToolStripMenuItem("127.0.0.1:" + _port + " | Listening");
+                _miStatus = new ToolStripMenuItem("127.0.0.1:" + _port + " | Active");
                 _miStatus.Enabled = false;
 
                 ToolStripMenuItem miQuit = new ToolStripMenuItem("Quit Server");
@@ -852,6 +974,15 @@ namespace WinSshGui
             }
         }
 
+        private void ApplyMenuTheme()
+        {
+            if (_menu == null || _menu.IsDisposed) return;
+            TrayTheme t = TrayTheme.ForMode(_isDarkTheme);
+            _menu.Renderer = new ThemedMenuRenderer(t);
+            _menu.BackColor = t.MenuBg;
+            _menu.ForeColor = t.MenuText;
+        }
+
         public bool TryActivate()
         {
             if (_shutDown || _msgWin == null || _msgWin.Handle == IntPtr.Zero) return false;
@@ -872,7 +1003,7 @@ namespace WinSshGui
             if (st == TrayUi.STATE_PAUSED) return "PAUSED";
             if (st == TrayUi.STATE_READONLY) return "READ-ONLY";
             if (st == TrayUi.STATE_ACTIVE) return "ACTIVE";
-            return "LISTENING";
+            return "ACTIVE";
         }
 
         private void SyncMenuLabels()
@@ -1029,21 +1160,66 @@ namespace WinSshGui
 
     internal sealed class ControlPanelForm : Form
     {
-        private static readonly Color ColBg = Color.FromArgb(15, 23, 42);
-        private static readonly Color ColCard = Color.FromArgb(30, 41, 59);
-        private static readonly Color ColBtnIdle = Color.FromArgb(30, 41, 59);
-        private static readonly Color ColBtnBorder = Color.FromArgb(71, 85, 105);
-        private static readonly Color ColSky = Color.FromArgb(14, 165, 233);
-        private static readonly Color ColEmerald = Color.FromArgb(16, 185, 129);
-        private static readonly Color ColRed = Color.FromArgb(239, 68, 68);
-        private static readonly Color ColAmber = Color.FromArgb(245, 158, 11);
-        private static readonly Color ColText = Color.FromArgb(248, 250, 252);
-        private static readonly Color ColSub = Color.FromArgb(148, 163, 184);
-        private static readonly Color ColMuted = Color.FromArgb(100, 116, 139);
+        private const int HIT_NONE = 0;
+        private const int HIT_HEADER = 1;
+        private const int HIT_THEME = 2;
+        private const int HIT_CLOSE = 3;
+        private const int HIT_PAUSE = 4;
+        private const int HIT_READONLY = 5;
+        private const int HIT_PROF_BASE = 10;    // 10..12
+        private const int HIT_CLIENT_BASE = 20;  // 20..25
+        private const int HIT_COPY_MCP = 30;
+        private const int HIT_COPY_LOG = 31;
+        private const int HIT_CLEAR_LOG = 32;
+        private const int HIT_QUIT = 33;
+
+        private const int FEED_VISIBLE_ROWS = 4;
+
+        private static readonly string FontDisplayFamily;
+        private static readonly bool FontDisplayIsSemibold;
+        private static readonly string FontSemiFamily;
+        private static readonly bool FontSemiIsSemibold;
+        private static readonly string FontTextFamily;
+        private static readonly string FontMonoFamily;
+
+        static ControlPanelForm()
+        {
+            FontDisplayFamily = ResolveFontFamily(new string[] { "Segoe UI Variable Display Semibold", "Segoe UI Semibold", "Segoe UI Variable Display", "Segoe UI" }, "Segoe UI");
+            FontDisplayIsSemibold = (FontDisplayFamily.IndexOf("Semibold", StringComparison.OrdinalIgnoreCase) >= 0);
+            FontSemiFamily = ResolveFontFamily(new string[] { "Segoe UI Variable Text Semibold", "Segoe UI Semibold", "Segoe UI Variable Text", "Segoe UI" }, "Segoe UI");
+            FontSemiIsSemibold = (FontSemiFamily.IndexOf("Semibold", StringComparison.OrdinalIgnoreCase) >= 0);
+            FontTextFamily = ResolveFontFamily(new string[] { "Segoe UI Variable Text", "Segoe UI" }, "Segoe UI");
+            FontMonoFamily = ResolveFontFamily(new string[] { "Cascadia Mono", "Consolas" }, "Consolas");
+        }
+
+        private static string ResolveFontFamily(string[] candidates, string fallback)
+        {
+            try
+            {
+                using (InstalledFontCollection ifc = new InstalledFontCollection())
+                {
+                    FontFamily[] fams = ifc.Families;
+                    for (int c = 0; c < candidates.Length; c++)
+                    {
+                        for (int i = 0; i < fams.Length; i++)
+                        {
+                            if (string.Equals(fams[i].Name, candidates[c], StringComparison.OrdinalIgnoreCase))
+                                return fams[i].Name;
+                        }
+                    }
+                }
+            }
+            catch (Exception) { }
+            return fallback;
+        }
 
         private readonly TrayContext _ctx;
         private readonly int _port;
         private readonly bool _allowCapture;
+        private readonly uint _osBuild;
+        private readonly bool _isWin11;
+        private bool _backdropActive = false;
+
         private float _scale = 1.0f;
         private bool _suppressDpiReposition = false;
 
@@ -1053,31 +1229,39 @@ namespace WinSshGui
         private Font _fReg;
         private Font _fSmall;
         private Font _fMono;
+        private Font _fMonoSmall;
 
-        private readonly DarkCardPanel _cardStatus;
-        private readonly Label _lblTitle;
-        private readonly Label _lblBadge;
-        private readonly Label _lblMetrics;
-        private readonly Label _lblContext;
+        private readonly DibSurface _surface = new DibSurface();
+        private Region _win10Region;
 
-        private readonly Button _btnPause;
-        private readonly Button _btnReadOnly;
-
-        private readonly DarkCardPanel _cardMcp;
-        private readonly Label _lblMcpHdr;
-        private readonly Button[] _btnProfiles = new Button[3];
-        private readonly Button[] _btnClients = new Button[6];
-        private readonly Label _lblMcpHint;
-        private readonly Button _btnCopyMcp;
-
-        private readonly DarkCardPanel _cardFeed;
-        private readonly Label _lblFeedHdr;
-        private readonly Button _btnCopyLog;
-        private readonly Button _btnClearLog;
-        private readonly ActionFeedBox _feedBox;
-
-        private readonly Label _lblFooter;
-        private readonly Button _btnQuit;
+        // Scaled layout rects
+        private Rectangle _rcHeader;
+        private Rectangle _rcLogo;
+        private Rectangle _rcTitle;
+        private Rectangle _rcVer;
+        private Rectangle _rcBadge;
+        private Rectangle _rcTheme;
+        private Rectangle _rcClose;
+        private int _yDiv1;
+        private Rectangle _rcMetrics;
+        private int _yDiv2;
+        private Rectangle _rcPause;
+        private Rectangle _rcReadOnly;
+        private Rectangle _rcToggle;
+        private Rectangle _rcCardMcp;
+        private Rectangle _rcMcpHdr;
+        private Rectangle _rcSegTrack;
+        private readonly Rectangle[] _rcProfs = new Rectangle[3];
+        private readonly Rectangle[] _rcClients = new Rectangle[6];
+        private Rectangle _rcPathBox;
+        private Rectangle _rcCopyMcp;
+        private Rectangle _rcCardFeed;
+        private Rectangle _rcFeedHdr;
+        private Rectangle _rcCopyLog;
+        private Rectangle _rcClearLog;
+        private Rectangle _rcFeedWell;
+        private Rectangle _rcFooter;
+        private Rectangle _rcQuit;
 
         private readonly System.Windows.Forms.Timer _refreshTimer;
         private readonly List<ActionLogEntry> _entries = new List<ActionLogEntry>(32);
@@ -1085,125 +1269,37 @@ namespace WinSshGui
         private long _lastSeenSeq = -1L;
         private long _lastSeenCleared = -1L;
         private int _tickCount = 0;
-        private long _copyFeedbackUntilTicks = 0L;
-        private string _lastExternalWin = "";
+        private int _feedScroll = 0;
+        private int _hoverId = HIT_NONE;
+        private int _pressedId = HIT_NONE;
+
+        private long _copyMcpFeedbackUntil = 0L;
+        private bool _copyMcpOk = true;
+        private string _copyMcpHintText = "";
+        private long _copyLogFeedbackUntil = 0L;
+        private string _metricsLine = "";
 
         public ControlPanelForm(TrayContext ctx, int port, bool allowCapture, Icon winIcon)
         {
             _ctx = ctx;
             _port = port;
             _allowCapture = allowCapture;
+            _osBuild = TrayUi.GetEffectiveOsBuild();
+            _isWin11 = (_osBuild >= 22000u);
 
             AutoScaleMode = AutoScaleMode.None;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             MinimizeBox = true;
             ShowInTaskbar = true;
             StartPosition = FormStartPosition.Manual;
             KeyPreview = true;
-            DoubleBuffered = true;
-            BackColor = ColBg;
-            ForeColor = ColText;
+            BackColor = Color.Black;
             Text = "SkyDesk Control Panel";
             if (winIcon != null) Icon = winIcon;
 
-            // 1. Status Card
-            _cardStatus = new DarkCardPanel();
-            _lblTitle = MakeLabel("SkyDesk v" + Program.AppVersion, ColText);
-            _lblBadge = MakeLabel("LISTENING", Color.White);
-            _lblBadge.TextAlign = ContentAlignment.MiddleCenter;
-            _lblMetrics = MakeLabel("", ColSub);
-            _lblContext = MakeLabel("", ColSub);
-            _lblContext.AutoEllipsis = true;
-            _cardStatus.Controls.Add(_lblTitle);
-            _cardStatus.Controls.Add(_lblBadge);
-            _cardStatus.Controls.Add(_lblMetrics);
-            _cardStatus.Controls.Add(_lblContext);
-
-            // 2. Instant Safety Controls
-            _btnPause = MakeFlatButton("PAUSE AGENT", ColRed, Color.White, ColRed);
-            _btnPause.Click += delegate(object sender, EventArgs e)
-            {
-                Program.SetUiPaused(!Program.IsUiPaused, false);
-                _ctx.SyncVisualState();
-                RefreshImmediate();
-            };
-
-            _btnReadOnly = MakeFlatButton("READ-ONLY: OFF", ColBtnIdle, ColText, ColBtnBorder);
-            _btnReadOnly.Click += delegate(object sender, EventArgs e)
-            {
-                Program.SetUiReadOnly(!Program.IsUiReadOnly);
-                _ctx.SyncVisualState();
-                RefreshImmediate();
-            };
-
-            // 3. 1-Click Copy MCP Config Card
-            _cardMcp = new DarkCardPanel();
-            _lblMcpHdr = MakeLabel("1-Click Copy MCP Config", ColText);
-            _cardMcp.Controls.Add(_lblMcpHdr);
-
-            for (int i = 0; i < McpConfigBuilder.Profiles.Length; i++)
-            {
-                string prof = McpConfigBuilder.Profiles[i];
-                Button b = MakeFlatButton(prof, ColBtnIdle, ColSub, ColBtnBorder);
-                b.Click += delegate(object sender, EventArgs e)
-                {
-                    _ctx.SelectedProfile = prof;
-                    SyncMcpButtons();
-                };
-                _btnProfiles[i] = b;
-                _cardMcp.Controls.Add(b);
-            }
-
-            for (int i = 0; i < McpConfigBuilder.ClientKeys.Length; i++)
-            {
-                string cKey = McpConfigBuilder.ClientKeys[i];
-                Button b = MakeFlatButton(McpConfigBuilder.ClientLabels[i], ColBtnIdle, ColText, ColBtnBorder);
-                b.Click += delegate(object sender, EventArgs e)
-                {
-                    _selectedClient = cKey;
-                    SyncMcpButtons();
-                };
-                _btnClients[i] = b;
-                _cardMcp.Controls.Add(b);
-            }
-
-            _lblMcpHint = MakeLabel("", ColSub);
-            _lblMcpHint.AutoEllipsis = true;
-            _btnCopyMcp = MakeFlatButton("Copy Config", ColSky, Color.White, ColSky);
-            _btnCopyMcp.Click += delegate(object sender, EventArgs e) { OnCopyMcpClick(); };
-            _cardMcp.Controls.Add(_lblMcpHint);
-            _cardMcp.Controls.Add(_btnCopyMcp);
-
-            // 4. Live Activity Card
-            _cardFeed = new DarkCardPanel();
-            _lblFeedHdr = MakeLabel("Live Activity (last 30)", ColText);
-            _btnCopyLog = MakeFlatButton("Copy Log", ColBg, ColSub, ColBtnBorder);
-            _btnCopyLog.Click += delegate(object sender, EventArgs e) { OnCopyLogClick(); };
-            _btnClearLog = MakeFlatButton("Clear", ColBg, ColSub, ColBtnBorder);
-            _btnClearLog.Click += delegate(object sender, EventArgs e)
-            {
-                ActionLogRing.Clear();
-                RefreshFeed(true);
-            };
-            _feedBox = new ActionFeedBox();
-            _cardFeed.Controls.Add(_lblFeedHdr);
-            _cardFeed.Controls.Add(_btnCopyLog);
-            _cardFeed.Controls.Add(_btnClearLog);
-            _cardFeed.Controls.Add(_feedBox);
-
-            // 5. Footer
-            _lblFooter = MakeLabel("Kill-switch: Ctrl+Alt+Pause | Mouse >40px", ColMuted);
-            _btnQuit = MakeFlatButton("Quit Server", ColCard, Color.FromArgb(252, 165, 165), Color.FromArgb(153, 27, 27));
-            _btnQuit.Click += delegate(object sender, EventArgs e) { _ctx.RequestQuit(); };
-
-            Controls.Add(_cardStatus);
-            Controls.Add(_btnPause);
-            Controls.Add(_btnReadOnly);
-            Controls.Add(_cardMcp);
-            Controls.Add(_cardFeed);
-            Controls.Add(_lblFooter);
-            Controls.Add(_btnQuit);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
 
             KeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -1215,32 +1311,17 @@ namespace WinSshGui
             _refreshTimer.Tick += delegate(object sender, EventArgs e) { OnRefreshTick(); };
         }
 
-        private static Label MakeLabel(string text, Color fg)
+        protected override CreateParams CreateParams
         {
-            Label l = new Label();
-            l.Text = text;
-            l.ForeColor = fg;
-            l.BackColor = Color.Transparent;
-            l.AutoSize = false;
-            l.UseMnemonic = false;
-            return l;
-        }
-
-        private static Button MakeFlatButton(string text, Color bg, Color fg, Color border)
-        {
-            Button b = new Button();
-            b.Text = text;
-            b.FlatStyle = FlatStyle.Flat;
-            b.BackColor = bg;
-            b.ForeColor = fg;
-            b.FlatAppearance.BorderColor = border;
-            b.FlatAppearance.BorderSize = 1;
-            b.UseVisualStyleBackColor = false;
-            b.UseMnemonic = false;
-            b.Padding = new Padding(0);
-            b.TabStop = false;
-            b.Cursor = Cursors.Hand;
-            return b;
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                if (!_isWin11)
+                {
+                    cp.ClassStyle |= 0x00020000; // CS_DROPSHADOW for crisp Win10 fallback
+                }
+                return cp;
+            }
         }
 
         private static uint GetWindowDpiSafe(IntPtr hwnd)
@@ -1286,19 +1367,61 @@ namespace WinSshGui
             return GetWindowDpiSafe(hwnd);
         }
 
+        private void ApplyDwmAttributes()
+        {
+            if (!IsHandleCreated) return;
+            TrayTheme t = TrayTheme.ForMode(_ctx.IsDarkTheme);
+            int dark = t.IsDark ? 1 : 0;
+            try
+            {
+                if (Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, 4) != 0)
+                    Win32.DwmSetWindowAttribute(Handle, 19, ref dark, 4);
+            }
+            catch (Exception) { }
+
+            if (!_isWin11)
+            {
+                _backdropActive = false;
+                return;
+            }
+
+            try
+            {
+                int round = 2; // DWMWCP_ROUND
+                Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, 4);
+
+                int borderCol = t.DwmBorderColorRef;
+                Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_BORDER_COLOR, ref borderCol, 4);
+
+                if (_osBuild >= 22621u)
+                {
+                    Win32.MARGINS margins = new Win32.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                    int hrExt = Win32.DwmExtendFrameIntoClientArea(Handle, ref margins);
+                    int acrylic = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+                    int hrBd = Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_SYSTEMBACKDROP_TYPE, ref acrylic, 4);
+                    if (hrBd != 0)
+                    {
+                        int mica = 2; // DWMSBT_MAINWINDOW (Mica fallback)
+                        hrBd = Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_SYSTEMBACKDROP_TYPE, ref mica, 4);
+                    }
+                    _backdropActive = (hrExt == 0 && hrBd == 0);
+                }
+                else
+                {
+                    _backdropActive = false;
+                }
+            }
+            catch (Exception)
+            {
+                _backdropActive = false;
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             TrayUi.SetPanelHwnd(Handle);
-            try
-            {
-                int dark = 1;
-                if (Win32.DwmSetWindowAttribute(Handle, 20, ref dark, 4) != 0)
-                    Win32.DwmSetWindowAttribute(Handle, 19, ref dark, 4);
-                int round = 2;
-                Win32.DwmSetWindowAttribute(Handle, 33, ref round, 4);
-            }
-            catch (Exception) { }
+            ApplyDwmAttributes();
 
             if (!_allowCapture)
             {
@@ -1312,7 +1435,6 @@ namespace WinSshGui
             _suppressDpiReposition = true;
             try { PositionNearTray(targetMon); }
             finally { _suppressDpiReposition = false; }
-            SyncMcpButtons();
             RefreshImmediate();
             _refreshTimer.Start();
         }
@@ -1325,7 +1447,13 @@ namespace WinSshGui
 
         protected override void WndProc(ref Message m)
         {
-            if (unchecked((uint)m.Msg) == TrayUi.WM_DPICHANGED && m.LParam != IntPtr.Zero)
+            uint msg = unchecked((uint)m.Msg);
+            if (msg == TrayUi.WM_ERASEBKGND)
+            {
+                m.Result = new IntPtr(1);
+                return;
+            }
+            if (msg == TrayUi.WM_DPICHANGED && m.LParam != IntPtr.Zero)
             {
                 int newDpi = m.WParam.ToInt32() & 0xFFFF;
                 if (newDpi >= 72 && newDpi <= 480)
@@ -1352,6 +1480,27 @@ namespace WinSshGui
             if (_fReg != null) { _fReg.Dispose(); _fReg = null; }
             if (_fSmall != null) { _fSmall.Dispose(); _fSmall = null; }
             if (_fMono != null) { _fMono.Dispose(); _fMono = null; }
+            if (_fMonoSmall != null) { _fMonoSmall.Dispose(); _fMonoSmall = null; }
+        }
+
+        private void UpdateWin10Region()
+        {
+            Region oldRgn = _win10Region;
+            if (_isWin11)
+            {
+                if (Region != null) Region = null;
+                _win10Region = null;
+            }
+            else
+            {
+                using (GraphicsPath gp = TrayIconRenderer.CreateRoundedRectPath(0f, 0f, ClientSize.Width, ClientSize.Height, S(12)))
+                {
+                    _win10Region = new Region(gp);
+                }
+                Region = _win10Region;
+            }
+            if (oldRgn != null && !object.ReferenceEquals(oldRgn, _win10Region))
+                oldRgn.Dispose();
         }
 
         private void ApplyDpiLayout(float scale)
@@ -1363,76 +1512,71 @@ namespace WinSshGui
             Font oldReg = _fReg;
             Font oldSmall = _fSmall;
             Font oldMono = _fMono;
+            Font oldMonoSmall = _fMonoSmall;
 
             SuspendLayout();
             try
             {
-                _fTitle = new Font("Segoe UI", Math.Max(11f, 15.0f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
-                _fSection = new Font("Segoe UI", Math.Max(10f, 12.5f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
-                _fBold = new Font("Segoe UI", Math.Max(9.5f, 11.5f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
-                _fReg = new Font("Segoe UI", Math.Max(9.5f, 11.5f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
-                _fSmall = new Font("Segoe UI", Math.Max(9f, 10.5f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
-                _fMono = new Font("Consolas", Math.Max(9f, 11.0f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
+                FontStyle dispStyle = FontDisplayIsSemibold ? FontStyle.Regular : FontStyle.Bold;
+                FontStyle semiStyle = FontSemiIsSemibold ? FontStyle.Regular : FontStyle.Bold;
+                _fTitle = new Font(FontDisplayFamily, Math.Max(14f, 19.5f * _scale), dispStyle, GraphicsUnit.Pixel);
+                _fSection = new Font(FontSemiFamily, Math.Max(11f, 13.5f * _scale), semiStyle, GraphicsUnit.Pixel);
+                _fBold = new Font(FontSemiFamily, Math.Max(10f, 12.0f * _scale), semiStyle, GraphicsUnit.Pixel);
+                _fReg = new Font(FontTextFamily, Math.Max(10f, 12.0f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
+                _fSmall = new Font(FontTextFamily, Math.Max(9.5f, 11.2f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
+                _fMono = new Font(FontMonoFamily, Math.Max(9.5f, 11.5f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
+                _fMonoSmall = new Font(FontMonoFamily, Math.Max(9.0f, 11.0f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
 
-                ClientSize = new Size(S(440), S(540));
+                ClientSize = new Size(S(440), S(590));
+                UpdateWin10Region();
 
-                // 1. Status Card (y=12..106)
-                _cardStatus.Bounds = new Rectangle(S(14), S(12), S(412), S(94));
-                _lblTitle.Font = _fTitle;
-                _lblTitle.Bounds = new Rectangle(S(12), S(10), S(240), S(24));
-                _lblBadge.Font = _fBold;
-                _lblBadge.Bounds = new Rectangle(S(294), S(10), S(106), S(24));
-                _lblMetrics.Font = _fMono;
-                _lblMetrics.Bounds = new Rectangle(S(12), S(42), S(388), S(20));
-                _lblContext.Font = _fSmall;
-                _lblContext.Bounds = new Rectangle(S(12), S(66), S(388), S(18));
+                // 1. Header (0..70)
+                _rcHeader = new Rectangle(0, 0, S(440), S(70));
+                _rcLogo = new Rectangle(S(18), S(16), S(38), S(38));
+                _rcTitle = new Rectangle(S(68), S(14), S(160), S(24));
+                _rcVer = new Rectangle(S(69), S(39), S(120), S(16));
+                _rcBadge = new Rectangle(S(256), S(21), S(98), S(28));
+                _rcTheme = new Rectangle(S(362), S(21), S(28), S(28));
+                _rcClose = new Rectangle(S(396), S(21), S(28), S(28));
+                _yDiv1 = S(70);
 
-                // 2. Safety Controls (y=116..160)
-                _btnPause.Font = _fSection;
-                _btnPause.Bounds = new Rectangle(S(14), S(116), S(264), S(44));
-                _btnReadOnly.Font = _fBold;
-                _btnReadOnly.Bounds = new Rectangle(S(288), S(116), S(138), S(44));
+                // 2. Telemetry Strip (71..107)
+                _rcMetrics = new Rectangle(S(18), S(71), S(404), S(36));
+                _yDiv2 = S(107);
 
-                // 3. MCP Config Card (y=170..306)
-                _cardMcp.Bounds = new Rectangle(S(14), S(170), S(412), S(136));
-                _lblMcpHdr.Font = _fSection;
-                _lblMcpHdr.Bounds = new Rectangle(S(12), S(10), S(196), S(22));
-                int[] profX = new int[] { 216, 278, 352 };
-                int[] profW = new int[] { 56, 68, 48 };
+                // 3. Primary Controls Row (121..169)
+                _rcPause = new Rectangle(S(18), S(121), S(196), S(48));
+                _rcReadOnly = new Rectangle(S(226), S(121), S(196), S(48));
+                _rcToggle = new Rectangle(S(364), S(134), S(42), S(22));
+
+                // 4. 1-Click MCP Config Card (183..377)
+                _rcCardMcp = new Rectangle(S(18), S(183), S(404), S(194));
+                _rcMcpHdr = new Rectangle(S(34), S(195), S(182), S(26));
+                _rcSegTrack = new Rectangle(S(222), S(195), S(184), S(26));
+                int[] pOff = new int[] { 0, 56, 130 };
+                int[] pWid = new int[] { 56, 74, 54 };
                 for (int i = 0; i < 3; i++)
-                {
-                    _btnProfiles[i].Font = _fSmall;
-                    _btnProfiles[i].Bounds = new Rectangle(S(profX[i]), S(9), S(profW[i]), S(24));
-                }
+                    _rcProfs[i] = new Rectangle(S(222 + pOff[i]), S(195), S(pWid[i]), S(26));
+
                 for (int i = 0; i < 6; i++)
                 {
                     int col = i % 3;
                     int row = i / 3;
-                    _btnClients[i].Font = _fReg;
-                    _btnClients[i].Bounds = new Rectangle(S(12 + col * 132), S(42 + row * 31), S(124), S(26));
+                    _rcClients[i] = new Rectangle(S(34 + col * 127), S(234 + row * 44), S(117), S(34));
                 }
-                _lblMcpHint.Font = _fSmall;
-                _lblMcpHint.Bounds = new Rectangle(S(12), S(108), S(284), S(20));
-                _btnCopyMcp.Font = _fBold;
-                _btnCopyMcp.Bounds = new Rectangle(S(302), S(104), S(98), S(24));
+                _rcPathBox = new Rectangle(S(34), S(326), S(258), S(36));
+                _rcCopyMcp = new Rectangle(S(302), S(326), S(104), S(36));
 
-                // 4. Live Activity Card (y=316..498)
-                _cardFeed.Bounds = new Rectangle(S(14), S(316), S(412), S(182));
-                _lblFeedHdr.Font = _fSection;
-                _lblFeedHdr.Bounds = new Rectangle(S(12), S(9), S(210), S(22));
-                _btnCopyLog.Font = _fSmall;
-                _btnCopyLog.Bounds = new Rectangle(S(264), S(7), S(76), S(24));
-                _btnClearLog.Font = _fSmall;
-                _btnClearLog.Bounds = new Rectangle(S(346), S(7), S(54), S(24));
-                _feedBox.Font = _fMono;
-                _feedBox.SetScale(_scale);
-                _feedBox.Bounds = new Rectangle(S(10), S(37), S(392), S(135));
+                // 5. Live Activity Card (391..543)
+                _rcCardFeed = new Rectangle(S(18), S(391), S(404), S(152));
+                _rcFeedHdr = new Rectangle(S(34), S(402), S(180), S(26));
+                _rcCopyLog = new Rectangle(S(294), S(402), S(54), S(26));
+                _rcClearLog = new Rectangle(S(354), S(402), S(52), S(26));
+                _rcFeedWell = new Rectangle(S(32), S(436), S(376), S(95));
 
-                // 5. Footer (y=506..532)
-                _lblFooter.Font = _fSmall;
-                _lblFooter.Bounds = new Rectangle(S(14), S(510), S(300), S(18));
-                _btnQuit.Font = _fSmall;
-                _btnQuit.Bounds = new Rectangle(S(326), S(506), S(100), S(26));
+                // 6. Footer (548..590)
+                _rcFooter = new Rectangle(S(18), S(554), S(300), S(26));
+                _rcQuit = new Rectangle(S(368), S(554), S(54), S(26));
             }
             finally
             {
@@ -1443,7 +1587,9 @@ namespace WinSshGui
                 if (oldReg != null && !object.ReferenceEquals(oldReg, _fReg)) oldReg.Dispose();
                 if (oldSmall != null && !object.ReferenceEquals(oldSmall, _fSmall)) oldSmall.Dispose();
                 if (oldMono != null && !object.ReferenceEquals(oldMono, _fMono)) oldMono.Dispose();
+                if (oldMonoSmall != null && !object.ReferenceEquals(oldMonoSmall, _fMonoSmall)) oldMonoSmall.Dispose();
             }
+            Invalidate();
         }
 
         private void PositionNearTray(IntPtr targetMon)
@@ -1461,7 +1607,7 @@ namespace WinSshGui
             mi.cbSize = (uint)Marshal.SizeOf(typeof(Win32.MONITORINFOEX));
             if (!Win32.GetMonitorInfo(hm, ref mi)) return;
 
-            int margin = S(12);
+            int margin = S(14);
             int x = mi.rcWork.Right - Width - margin;
             int y = mi.rcWork.Bottom - Height - margin;
             if (x < mi.rcWork.Left + margin) x = mi.rcWork.Left + margin;
@@ -1469,30 +1615,158 @@ namespace WinSshGui
             Location = new Point(x, y);
         }
 
-        private void SyncMcpButtons()
+        private int HitTest(Point pt)
         {
-            string curProf = _ctx.SelectedProfile;
-            for (int i = 0; i < McpConfigBuilder.Profiles.Length; i++)
+            if (_rcClose.Contains(pt)) return HIT_CLOSE;
+            if (_rcTheme.Contains(pt)) return HIT_THEME;
+            if (_rcHeader.Contains(pt)) return HIT_HEADER;
+            if (_rcPause.Contains(pt)) return HIT_PAUSE;
+            if (_rcReadOnly.Contains(pt)) return HIT_READONLY;
+            for (int i = 0; i < 3; i++)
+                if (_rcProfs[i].Contains(pt)) return HIT_PROF_BASE + i;
+            for (int i = 0; i < 6; i++)
+                if (_rcClients[i].Contains(pt)) return HIT_CLIENT_BASE + i;
+            if (_rcCopyMcp.Contains(pt)) return HIT_COPY_MCP;
+            if (_rcCopyLog.Contains(pt)) return HIT_COPY_LOG;
+            if (_rcClearLog.Contains(pt)) return HIT_CLEAR_LOG;
+            if (_rcQuit.Contains(pt)) return HIT_QUIT;
+            return HIT_NONE;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int hit = HitTest(e.Location);
+            if (hit != _hoverId)
             {
-                bool active = (McpConfigBuilder.Profiles[i] == curProf);
-                _btnProfiles[i].BackColor = active ? ColSky : ColBg;
-                _btnProfiles[i].ForeColor = active ? Color.White : ColSub;
-                _btnProfiles[i].FlatAppearance.BorderColor = active ? ColSky : ColBtnBorder;
+                _hoverId = hit;
+                Cursor = (hit > HIT_HEADER) ? Cursors.Hand : Cursors.Default;
+                Invalidate();
             }
-            for (int i = 0; i < McpConfigBuilder.ClientKeys.Length; i++)
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hoverId != HIT_NONE || _pressedId != HIT_NONE)
             {
-                bool active = (McpConfigBuilder.ClientKeys[i] == _selectedClient);
-                _btnClients[i].BackColor = active ? Color.FromArgb(12, 74, 110) : ColBg;
-                _btnClients[i].ForeColor = active ? Color.White : ColText;
-                _btnClients[i].FlatAppearance.BorderColor = active ? ColSky : ColBtnBorder;
+                _hoverId = HIT_NONE;
+                _pressedId = HIT_NONE;
+                Cursor = Cursors.Default;
+                Invalidate();
             }
-            if (DateTime.UtcNow.Ticks >= _copyFeedbackUntilTicks)
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int hit = HitTest(e.Location);
+            if (hit == HIT_HEADER)
             {
-                _lblMcpHint.ForeColor = ColSub;
-                _lblMcpHint.Text = McpConfigBuilder.GetClientPathHint(_selectedClient);
-                _btnCopyMcp.BackColor = ColSky;
-                _btnCopyMcp.FlatAppearance.BorderColor = ColSky;
-                _btnCopyMcp.Text = "Copy Config";
+                try
+                {
+                    Win32.ReleaseCapture();
+                    Win32.SendMessage(Handle, TrayUi.WM_NCLBUTTONDOWN, new IntPtr(2 /* HTCAPTION */), IntPtr.Zero);
+                }
+                catch (Exception) { }
+                return;
+            }
+            if (hit != HIT_NONE)
+            {
+                _pressedId = hit;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            int hit = HitTest(e.Location);
+            int pressed = _pressedId;
+            _pressedId = HIT_NONE;
+            if (pressed != HIT_NONE && hit == pressed)
+            {
+                ExecuteHitAction(hit);
+            }
+            Invalidate();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            int maxScroll = Math.Max(0, _entries.Count - FEED_VISIBLE_ROWS);
+            if (maxScroll <= 0) return;
+            int step = e.Delta > 0 ? -1 : 1;
+            int next = Math.Max(0, Math.Min(maxScroll, _feedScroll + step));
+            if (next != _feedScroll)
+            {
+                _feedScroll = next;
+                Invalidate();
+            }
+        }
+
+        private void ExecuteHitAction(int hit)
+        {
+            if (hit == HIT_CLOSE)
+            {
+                Close();
+                return;
+            }
+            if (hit == HIT_THEME)
+            {
+                _ctx.IsDarkTheme = !_ctx.IsDarkTheme;
+                ApplyDwmAttributes();
+                Invalidate();
+                return;
+            }
+            if (hit == HIT_PAUSE)
+            {
+                Program.SetUiPaused(!Program.IsUiPaused, false);
+                _ctx.SyncVisualState();
+                RefreshImmediate();
+                return;
+            }
+            if (hit == HIT_READONLY)
+            {
+                Program.SetUiReadOnly(!Program.IsUiReadOnly);
+                _ctx.SyncVisualState();
+                RefreshImmediate();
+                return;
+            }
+            if (hit >= HIT_PROF_BASE && hit < HIT_PROF_BASE + 3)
+            {
+                _ctx.SelectedProfile = McpConfigBuilder.Profiles[hit - HIT_PROF_BASE];
+                _copyMcpFeedbackUntil = 0L;
+                return;
+            }
+            if (hit >= HIT_CLIENT_BASE && hit < HIT_CLIENT_BASE + 6)
+            {
+                _selectedClient = McpConfigBuilder.ClientKeys[hit - HIT_CLIENT_BASE];
+                _copyMcpFeedbackUntil = 0L;
+                return;
+            }
+            if (hit == HIT_COPY_MCP)
+            {
+                OnCopyMcpClick();
+                return;
+            }
+            if (hit == HIT_COPY_LOG)
+            {
+                OnCopyLogClick();
+                return;
+            }
+            if (hit == HIT_CLEAR_LOG)
+            {
+                ActionLogRing.Clear();
+                _feedScroll = 0;
+                RefreshFeed(true);
+                return;
+            }
+            if (hit == HIT_QUIT)
+            {
+                _ctx.RequestQuit();
             }
         }
 
@@ -1503,20 +1777,9 @@ namespace WinSshGui
             string label = _selectedClient;
             for (int i = 0; i < McpConfigBuilder.ClientKeys.Length; i++)
                 if (McpConfigBuilder.ClientKeys[i] == _selectedClient) { label = McpConfigBuilder.ClientLabels[i]; break; }
-            _copyFeedbackUntilTicks = DateTime.UtcNow.Ticks + 2200L * TimeSpan.TicksPerMillisecond;
-            if (ok)
-            {
-                _lblMcpHint.ForeColor = ColEmerald;
-                _lblMcpHint.Text = "Copied! " + label + " (" + _ctx.SelectedProfile + ")";
-                _btnCopyMcp.BackColor = ColEmerald;
-                _btnCopyMcp.FlatAppearance.BorderColor = ColEmerald;
-                _btnCopyMcp.Text = "Copied!";
-            }
-            else
-            {
-                _lblMcpHint.ForeColor = ColRed;
-                _lblMcpHint.Text = "Clipboard busy, retry";
-            }
+            _copyMcpOk = ok;
+            _copyMcpHintText = ok ? ("Copied! " + label + " (" + _ctx.SelectedProfile + ")") : "Clipboard busy, retry";
+            _copyMcpFeedbackUntil = DateTime.UtcNow.Ticks + 2200L * TimeSpan.TicksPerMillisecond;
         }
 
         private void OnCopyLogClick()
@@ -1525,127 +1788,515 @@ namespace WinSshGui
             if (string.IsNullOrEmpty(text)) return;
             if (TrayUi.CopyToClipboardSafe(text))
             {
-                _btnCopyLog.Text = "Copied!";
-                _btnCopyLog.ForeColor = ColEmerald;
-                _copyFeedbackUntilTicks = DateTime.UtcNow.Ticks + 1800L * TimeSpan.TicksPerMillisecond;
+                _copyLogFeedbackUntil = DateTime.UtcNow.Ticks + 1800L * TimeSpan.TicksPerMillisecond;
             }
         }
 
         public void RefreshImmediate()
         {
-            SyncStatusAndControls();
             RefreshSlowMetrics();
             RefreshFeed(false);
+            Invalidate();
         }
 
         private void OnRefreshTick()
         {
             _tickCount++;
-            SyncStatusAndControls();
-            if ((_tickCount % 3) == 0) RefreshSlowMetrics();
-            RefreshFeed(false);
-            if (_copyFeedbackUntilTicks > 0L && DateTime.UtcNow.Ticks >= _copyFeedbackUntilTicks)
+            bool dirty = false;
+            if ((_tickCount % 3) == 0)
             {
-                _copyFeedbackUntilTicks = 0L;
-                SyncMcpButtons();
-                _btnCopyLog.Text = "Copy Log";
-                _btnCopyLog.ForeColor = ColSub;
+                string prev = _metricsLine;
+                RefreshSlowMetrics();
+                if (prev != _metricsLine) dirty = true;
             }
-        }
-
-        private void SyncStatusAndControls()
-        {
-            int st = TrayUi.GetVisualState();
-            if (st == TrayUi.STATE_PAUSED)
+            if (RefreshFeed(false)) dirty = true;
+            long now = DateTime.UtcNow.Ticks;
+            if (_copyMcpFeedbackUntil > 0L && now >= _copyMcpFeedbackUntil)
             {
-                _lblBadge.Text = "PAUSED";
-                _lblBadge.BackColor = ColRed;
-                _lblBadge.ForeColor = Color.White;
+                _copyMcpFeedbackUntil = 0L;
+                dirty = true;
             }
-            else if (st == TrayUi.STATE_READONLY)
+            if (_copyLogFeedbackUntil > 0L && now >= _copyLogFeedbackUntil)
             {
-                _lblBadge.Text = "READ-ONLY";
-                _lblBadge.BackColor = ColAmber;
-                _lblBadge.ForeColor = ColBg;
+                _copyLogFeedbackUntil = 0L;
+                dirty = true;
             }
-            else if (st == TrayUi.STATE_ACTIVE)
-            {
-                _lblBadge.Text = "ACTIVE";
-                _lblBadge.BackColor = ColEmerald;
-                _lblBadge.ForeColor = Color.White;
-            }
-            else
-            {
-                _lblBadge.Text = "LISTENING";
-                _lblBadge.BackColor = ColSky;
-                _lblBadge.ForeColor = Color.White;
-            }
-
-            bool paused = Program.IsUiPaused;
-            _btnPause.Text = paused ? "RESUME AGENT" : "PAUSE AGENT";
-            _btnPause.BackColor = paused ? ColEmerald : ColRed;
-            _btnPause.FlatAppearance.BorderColor = paused ? ColEmerald : ColRed;
-
-            bool ro = Program.IsUiReadOnly;
-            _btnReadOnly.Text = ro ? "READ-ONLY: ON" : "READ-ONLY: OFF";
-            _btnReadOnly.BackColor = ro ? ColAmber : ColBtnIdle;
-            _btnReadOnly.ForeColor = ro ? ColBg : ColText;
-            _btnReadOnly.FlatAppearance.BorderColor = ro ? ColAmber : ColBtnBorder;
+            if (dirty || TrayUi.InFlightOps > 0) Invalidate();
         }
 
         private void RefreshSlowMetrics()
         {
             double ramMb = Win32.GetSelfRamMb();
-            _lblMetrics.Text = string.Format(
+            string elev = (Win32.SelfRid >= 0x3000) ? "Admin" : "Non-Elev";
+            string lockTag = Program.IsDesktopLockedSafe() ? "   Locked" : "";
+            _metricsLine = string.Format(
                 CultureInfo.InvariantCulture,
-                "127.0.0.1:{0}   PID {1}   RAM {2:0.0} MB",
-                _port, Program.SelfPid, ramMb);
-
-            string ctxSuffix;
-            if (Program.IsDesktopLockedSafe())
-            {
-                ctxSuffix = "[Desktop Locked]";
-            }
-            else
-            {
-                IntPtr fg = Win32.GetForegroundWindow();
-                if (fg != IntPtr.Zero && fg != Handle)
-                {
-                    string t = Win32.GetWindowTitle(fg);
-                    if (!string.IsNullOrEmpty(t)) _lastExternalWin = t;
-                }
-                if (fg == Handle && !string.IsNullOrEmpty(_lastExternalWin))
-                    ctxSuffix = _lastExternalWin + " (last)";
-                else if (!string.IsNullOrEmpty(_lastExternalWin))
-                    ctxSuffix = _lastExternalWin;
-                else
-                    ctxSuffix = "Desktop";
-            }
-            string elevLabel = (Win32.SelfRid >= 0x3000) ? "Elevated (Admin)" : "Non-Elevated (UIPI-safe)";
-            _lblContext.Text = elevLabel + " | " + ctxSuffix;
+                "127.0.0.1:{0}   PID {1}   {2:0.0} MB   {3}{4}",
+                _port, Program.SelfPid, ramMb, elev, lockTag);
         }
 
-        private void RefreshFeed(bool force)
+        private bool RefreshFeed(bool force)
         {
             long curSeq = ActionLogRing.WriteSeq;
             long curCleared = ActionLogRing.ClearedSeq;
-            if (!force && curSeq == _lastSeenSeq && curCleared == _lastSeenCleared) return;
+            if (!force && curSeq == _lastSeenSeq && curCleared == _lastSeenCleared) return false;
             long snapSeq, snapCleared;
             ActionLogRing.Snapshot(_entries, 30, out snapSeq, out snapCleared);
             _lastSeenSeq = snapSeq;
             _lastSeenCleared = snapCleared;
+            int maxScroll = Math.Max(0, _entries.Count - FEED_VISIBLE_ROWS);
+            if (_feedScroll > maxScroll) _feedScroll = maxScroll;
+            return true;
+        }
 
-            _feedBox.BeginUpdate();
-            _feedBox.Items.Clear();
-            if (_entries.Count == 0)
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            // Handled atomically in OnPaint via 32bpp premultiplied DIBSurface BitBlt
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            if (w <= 0 || h <= 0 || _fTitle == null) return;
+
+            _surface.Ensure(w, h);
+            using (Bitmap bmp = new Bitmap(w, h, _surface.Stride, PixelFormat.Format32bppPArgb, _surface.Bits))
+            using (Graphics g = Graphics.FromImage(bmp))
             {
-                _feedBox.Items.Add("Waiting for MCP / CLI commands...");
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.FromArgb(0, 0, 0, 0));
+                PaintScene(g, w, h);
+            }
+
+            IntPtr hdc = e.Graphics.GetHdc();
+            try
+            {
+                Win32.BitBlt(hdc, 0, 0, w, h, _surface.Hdc, 0, 0, 0x00CC0020u /* SRCCOPY */);
+            }
+            finally
+            {
+                e.Graphics.ReleaseHdc(hdc);
+            }
+        }
+
+        private static void FillRoundRect(Graphics g, RectangleF rc, float r, Color fill, Color border, float borderW)
+        {
+            using (GraphicsPath gp = TrayIconRenderer.CreateRoundedRectPath(rc.X, rc.Y, rc.Width, rc.Height, r))
+            {
+                if (fill.A > 0)
+                {
+                    using (SolidBrush br = new SolidBrush(fill))
+                        g.FillPath(br, gp);
+                }
+                if (border.A > 0 && borderW > 0f)
+                {
+                    using (Pen pen = new Pen(border, borderW))
+                        g.DrawPath(pen, gp);
+                }
+            }
+        }
+
+        private static void DrawText(Graphics g, string text, Font font, Color col, RectangleF rc, StringAlignment align, bool ellipsis)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return;
+            using (SolidBrush br = new SolidBrush(col))
+            using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                sf.Alignment = align;
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = ellipsis ? StringTrimming.EllipsisCharacter : StringTrimming.None;
+                sf.HotkeyPrefix = HotkeyPrefix.None;
+                g.DrawString(text, font, br, rc, sf);
+            }
+        }
+
+        private void PaintScene(Graphics g, int w, int h)
+        {
+            TrayTheme t = TrayTheme.ForMode(_ctx.IsDarkTheme);
+            bool glass = _isWin11 && _backdropActive;
+            float s = _scale;
+            long now = DateTime.UtcNow.Ticks;
+
+            // 0. Base window surface
+            if (_isWin11)
+            {
+                using (SolidBrush baseBr = new SolidBrush(glass ? t.BaseGlass : t.BaseOpaque))
+                    g.FillRectangle(baseBr, 0, 0, w, h);
+                FillRoundRect(g, new RectangleF(0.5f, 0.5f, w - 1f, h - 1f), 8f * s, Color.Transparent, t.OuterBorder, 1f);
             }
             else
             {
-                for (int i = 0; i < _entries.Count; i++) _feedBox.Items.Add(_entries[i]);
+                FillRoundRect(g, new RectangleF(0.5f, 0.5f, w - 1f, h - 1f), 12f * s, t.BaseOpaque, t.OuterBorderOpaque, 1.2f);
             }
-            _feedBox.EndUpdate();
+
+            // 1. Header: Logo + Title + Version + Status Pill + Theme Toggle + Close X
+            TrayIconRenderer.DrawBrandLogo(g, _rcLogo, t.IsDark);
+            DrawText(g, "SkyDesk", _fTitle, t.TextPrimary, _rcTitle, StringAlignment.Near, false);
+            DrawText(g, "v" + Program.AppVersion, _fSmall, t.TextMuted, _rcVer, StringAlignment.Near, false);
+
+            DrawStatusPill(g, t, s);
+            DrawThemeToggleButton(g, t, s);
+            DrawCloseButton(g, t, s);
+
+            using (Pen divPen = new Pen(t.Divider, 1f))
+            {
+                g.DrawLine(divPen, 1f, _yDiv1, w - 1f, _yDiv1);
+                g.DrawLine(divPen, 1f, _yDiv2, w - 1f, _yDiv2);
+            }
+
+            // 2. Telemetry Strip
+            DrawText(g, _metricsLine, _fMono, t.TextMuted, _rcMetrics, StringAlignment.Near, true);
+
+            // 3. Primary Controls Row
+            DrawPauseTile(g, t, s);
+            DrawReadOnlyTile(g, t, s);
+
+            // 4. 1-Click MCP Config Card
+            FillRoundRect(g, _rcCardMcp, 12f * s, glass ? t.CardFill : t.CardFillOpaque, t.CardBorder, 1f);
+            DrawText(g, "1-Click MCP Config", _fSection, t.TextPrimary, _rcMcpHdr, StringAlignment.Near, false);
+            DrawSegmentedProfile(g, t, s, glass);
+
+            for (int i = 0; i < 6; i++)
+            {
+                bool sel = (McpConfigBuilder.ClientKeys[i] == _selectedClient);
+                bool hov = (_hoverId == HIT_CLIENT_BASE + i);
+                bool prs = (_pressedId == HIT_CLIENT_BASE + i);
+                Color cFill = sel ? t.ChipSelFill : (prs ? t.TilePressed : (hov ? t.TileHover : t.TileFill));
+                Color cBd = sel ? t.Accent : (hov ? t.TileBorderHover : t.TileBorder);
+                Color cFg = sel ? t.ChipSelText : t.TextPrimary;
+                FillRoundRect(g, _rcClients[i], 8f * s, cFill, cBd, sel ? 1.5f : 1f);
+                DrawText(g, McpConfigBuilder.ClientLabels[i], sel ? _fBold : _fReg, cFg, _rcClients[i], StringAlignment.Center, true);
+            }
+
+            bool showMcpFb = (_copyMcpFeedbackUntil > now);
+            FillRoundRect(g, _rcPathBox, 8f * s, glass ? t.WellFill : t.WellFillOpaque, t.WellBorder, 1f);
+            RectangleF pathTxtRc = new RectangleF(_rcPathBox.X + 10f * s, _rcPathBox.Y, _rcPathBox.Width - 20f * s, _rcPathBox.Height);
+            string pathText = showMcpFb ? _copyMcpHintText : McpConfigBuilder.GetClientPathHint(_selectedClient);
+            Color pathCol = showMcpFb ? (_copyMcpOk ? t.Emerald : t.Coral) : t.TextSecondary;
+            DrawText(g, pathText, _fMonoSmall, pathCol, pathTxtRc, StringAlignment.Near, true);
+
+            bool copyHov = (_hoverId == HIT_COPY_MCP);
+            Color copyFill = showMcpFb && _copyMcpOk ? t.Emerald : (copyHov ? t.AccentHover : t.Accent);
+            FillRoundRect(g, _rcCopyMcp, 8f * s, copyFill, Color.Transparent, 0f);
+            DrawText(g, (showMcpFb && _copyMcpOk) ? "Copied!" : "Copy Config", _fBold, t.AccentText, _rcCopyMcp, StringAlignment.Center, false);
+
+            // 5. Live Activity Card
+            FillRoundRect(g, _rcCardFeed, 12f * s, glass ? t.CardFill : t.CardFillOpaque, t.CardBorder, 1f);
+            DrawText(g, "Live Activity", _fSection, t.TextPrimary, _rcFeedHdr, StringAlignment.Near, false);
+
+            bool showLogFb = (_copyLogFeedbackUntil > now);
+            DrawGhostButton(g, t, s, _rcCopyLog, showLogFb ? "Copied" : "Copy", _hoverId == HIT_COPY_LOG, _pressedId == HIT_COPY_LOG, showLogFb ? t.Emerald : t.TextSecondary);
+            DrawGhostButton(g, t, s, _rcClearLog, "Clear", _hoverId == HIT_CLEAR_LOG, _pressedId == HIT_CLEAR_LOG, t.TextSecondary);
+
+            DrawActivityFeed(g, t, s, glass);
+
+            // 6. Footer
+            DrawText(g, "Kill-switch: Ctrl+Alt+Pause", _fSmall, t.TextMuted, _rcFooter, StringAlignment.Near, false);
+            bool quitHov = (_hoverId == HIT_QUIT);
+            Color quitFill = quitHov ? t.CoralBg : t.TileFill;
+            Color quitBd = quitHov ? t.CoralBorder : t.TileBorder;
+            Color quitFg = quitHov ? t.Coral : t.TextSecondary;
+            FillRoundRect(g, _rcQuit, 6f * s, quitFill, quitBd, 1f);
+            DrawText(g, "Quit", _fSmall, quitFg, _rcQuit, StringAlignment.Center, false);
+        }
+
+        private void DrawStatusPill(Graphics g, TrayTheme t, float s)
+        {
+            int st = TrayUi.GetVisualState();
+            string label = "ACTIVE";
+            Color fg = t.Emerald;
+            Color bg = t.EmeraldBg;
+            Color bd = t.EmeraldBorder;
+            bool pulse = (st == TrayUi.STATE_ACTIVE);
+
+            if (st == TrayUi.STATE_PAUSED)
+            {
+                label = "PAUSED";
+                fg = t.Coral;
+                bg = t.CoralBg;
+                bd = t.CoralBorder;
+            }
+            else if (st == TrayUi.STATE_READONLY)
+            {
+                label = "READ-ONLY";
+                fg = t.Amber;
+                bg = t.AmberBg;
+                bd = t.AmberBorder;
+            }
+
+            FillRoundRect(g, _rcBadge, 8f * s, bg, bd, 1f);
+
+            float dotSz = 6.5f * s;
+            float gap = 6.5f * s;
+            SizeF lblSz;
+            using (StringFormat mf = new StringFormat(StringFormat.GenericTypographic))
+                lblSz = g.MeasureString(label, _fBold, 200, mf);
+            float totalW = dotSz + gap + lblSz.Width;
+            float startX = _rcBadge.X + Math.Max(8f * s, (_rcBadge.Width - totalW) * 0.5f);
+            float dotY = _rcBadge.Y + (_rcBadge.Height - dotSz) * 0.5f;
+            using (SolidBrush haloBr = new SolidBrush(Color.FromArgb(pulse ? 110 : 65, fg.R, fg.G, fg.B)))
+                g.FillEllipse(haloBr, startX - 2.5f * s, dotY - 2.5f * s, dotSz + 5f * s, dotSz + 5f * s);
+            using (SolidBrush dotBr = new SolidBrush(fg))
+                g.FillEllipse(dotBr, startX, dotY, dotSz, dotSz);
+
+            RectangleF txtRc = new RectangleF(startX + dotSz + gap - 2f * s, _rcBadge.Y, _rcBadge.Right - (startX + dotSz + gap) + 2f * s, _rcBadge.Height);
+            DrawText(g, label, _fBold, fg, txtRc, StringAlignment.Near, false);
+        }
+
+        private void DrawThemeToggleButton(Graphics g, TrayTheme t, float s)
+        {
+            bool hov = (_hoverId == HIT_THEME);
+            if (hov) FillRoundRect(g, _rcTheme, 7f * s, t.IconBtnHover, Color.Transparent, 0f);
+            Color fg = hov ? t.TextPrimary : t.TextMuted;
+            float cx = _rcTheme.X + _rcTheme.Width * 0.5f;
+            float cy = _rcTheme.Y + _rcTheme.Height * 0.5f;
+
+            if (t.IsDark)
+            {
+                // Draw crisp Sun icon (indicates clicking switches to Light theme)
+                float r = 3.4f * s;
+                using (Pen p = new Pen(fg, Math.Max(1.2f, 1.4f * s)))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    g.DrawEllipse(p, cx - r, cy - r, r * 2f, r * 2f);
+                    float r1 = 5.4f * s;
+                    float r2 = 7.2f * s;
+                    for (int i = 0; i < 8; i++)
+                    {
+                        double ang = i * (Math.PI / 4.0);
+                        float cos = (float)Math.Cos(ang);
+                        float sin = (float)Math.Sin(ang);
+                        g.DrawLine(p, cx + cos * r1, cy + sin * r1, cx + cos * r2, cy + sin * r2);
+                    }
+                }
+            }
+            else
+            {
+                // Draw crisp Crescent Moon icon (indicates clicking switches to Dark theme)
+                using (GraphicsPath moon = new GraphicsPath())
+                {
+                    float r = 6.4f * s;
+                    moon.AddArc(cx - r, cy - r, r * 2f, r * 2f, 32f, 276f);
+                    float ir = 5.4f * s;
+                    moon.AddArc(cx - ir + 3.0f * s, cy - ir - 1.5f * s, ir * 2f, ir * 2f, 282f, -214f);
+                    moon.CloseFigure();
+                    using (SolidBrush br = new SolidBrush(fg))
+                        g.FillPath(br, moon);
+                }
+            }
+        }
+
+        private void DrawCloseButton(Graphics g, TrayTheme t, float s)
+        {
+            bool hov = (_hoverId == HIT_CLOSE);
+            if (hov) FillRoundRect(g, _rcClose, 7f * s, t.IconBtnHover, Color.Transparent, 0f);
+            Color fg = hov ? t.TextPrimary : t.TextMuted;
+            float cx = _rcClose.X + _rcClose.Width * 0.5f;
+            float cy = _rcClose.Y + _rcClose.Height * 0.5f;
+            float d = 4.8f * s;
+            using (Pen p = new Pen(fg, Math.Max(1.3f, 1.5f * s)))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                g.DrawLine(p, cx - d, cy - d, cx + d, cy + d);
+                g.DrawLine(p, cx + d, cy - d, cx - d, cy + d);
+            }
+        }
+
+        private void DrawPauseTile(Graphics g, TrayTheme t, float s)
+        {
+            bool paused = Program.IsUiPaused;
+            bool hov = (_hoverId == HIT_PAUSE);
+            bool prs = (_pressedId == HIT_PAUSE);
+
+            Color fill = paused
+                ? (hov ? t.PausedTileHover : t.PausedTileFill)
+                : (prs ? t.TilePressed : (hov ? t.TileHover : t.TileFill));
+            Color bd = paused ? t.Coral : (hov ? t.TileBorderHover : t.TileBorder);
+            Color fg = paused ? (t.IsDark ? Color.White : t.Coral) : t.TextPrimary;
+
+            FillRoundRect(g, _rcPause, 10f * s, fill, bd, paused ? 1.4f : 1f);
+
+            float ix = _rcPause.X + 18f * s;
+            float icy = _rcPause.Y + _rcPause.Height * 0.5f;
+            if (!paused)
+            {
+                // Outlined rounded pause bars "||" matching Fluent 2 mockup
+                float bw = 4.2f * s;
+                float bh = 15.5f * s;
+                float by = icy - bh * 0.5f;
+                using (Pen p = new Pen(fg, Math.Max(1.2f, 1.4f * s)))
+                {
+                    using (GraphicsPath b1 = TrayIconRenderer.CreateRoundedRectPath(ix, by, bw, bh, 1.6f * s))
+                        g.DrawPath(p, b1);
+                    using (GraphicsPath b2 = TrayIconRenderer.CreateRoundedRectPath(ix + 7.2f * s, by, bw, bh, 1.6f * s))
+                        g.DrawPath(p, b2);
+                }
+            }
+            else
+            {
+                // Crisp play triangle when paused
+                PointF[] tri = new PointF[]
+                {
+                    new PointF(ix + 1f * s, icy - 7f * s),
+                    new PointF(ix + 12.5f * s, icy),
+                    new PointF(ix + 1f * s, icy + 7f * s),
+                };
+                using (SolidBrush br = new SolidBrush(fg))
+                    g.FillPolygon(br, tri);
+            }
+
+            RectangleF txtRc = new RectangleF(_rcPause.X + 42f * s, _rcPause.Y, _rcPause.Width - 52f * s, _rcPause.Height);
+            DrawText(g, paused ? "Resume Agent" : "Pause Agent", _fSection, fg, txtRc, StringAlignment.Near, false);
+        }
+
+        private void DrawReadOnlyTile(Graphics g, TrayTheme t, float s)
+        {
+            bool ro = Program.IsUiReadOnly;
+            bool hov = (_hoverId == HIT_READONLY);
+            bool prs = (_pressedId == HIT_READONLY);
+
+            Color fill = prs ? t.TilePressed : (hov ? t.TileHover : t.TileFill);
+            Color bd = ro ? t.AmberBorder : (hov ? t.TileBorderHover : t.TileBorder);
+            FillRoundRect(g, _rcReadOnly, 10f * s, fill, bd, ro ? 1.3f : 1f);
+
+            RectangleF lblRc = new RectangleF(_rcReadOnly.X + 16f * s, _rcReadOnly.Y, _rcToggle.X - _rcReadOnly.X - 22f * s, _rcReadOnly.Height);
+            DrawText(g, "Read-Only", _fSection, t.TextPrimary, lblRc, StringAlignment.Near, false);
+
+            // Authentic Windows 11 pill ToggleSwitch
+            float trR = _rcToggle.Height * 0.5f;
+            Color trFill = ro ? t.Amber : t.ToggleTrackOff;
+            Color trBd = ro ? t.Amber : t.ToggleBorderOff;
+            FillRoundRect(g, _rcToggle, trR, trFill, trBd, ro ? 1f : 1.2f);
+
+            float knobSz = (hov ? 14.8f : 13.6f) * s;
+            float pad = (_rcToggle.Height - knobSz) * 0.5f;
+            float knobX = ro ? (_rcToggle.Right - pad - knobSz) : (_rcToggle.X + pad);
+            float knobY = _rcToggle.Y + pad;
+            using (SolidBrush kBr = new SolidBrush(ro ? t.ToggleKnobOn : t.ToggleKnobOff))
+                g.FillEllipse(kBr, knobX, knobY, knobSz, knobSz);
+        }
+
+        private void DrawSegmentedProfile(Graphics g, TrayTheme t, float s, bool glass)
+        {
+            FillRoundRect(g, _rcSegTrack, 13f * s, glass ? t.WellFill : t.WellFillOpaque, t.WellBorder, 1f);
+            string curProf = _ctx.SelectedProfile;
+            int activeIdx = 0;
+            for (int i = 0; i < 3; i++)
+                if (McpConfigBuilder.Profiles[i] == curProf) activeIdx = i;
+
+            // Hairline separator between non-adjacent unselected segments
+            using (Pen sepPen = new Pen(t.Divider, 1f))
+            {
+                for (int i = 1; i < 3; i++)
+                {
+                    if (activeIdx != i - 1 && activeIdx != i)
+                    {
+                        float sx = _rcProfs[i].X;
+                        g.DrawLine(sepPen, sx, _rcSegTrack.Y + 6f * s, sx, _rcSegTrack.Bottom - 6f * s);
+                    }
+                }
+            }
+
+            for (int i = 0; i < 3; i++)
+            {
+                bool active = (i == activeIdx);
+                bool hov = (_hoverId == HIT_PROF_BASE + i);
+                if (active)
+                {
+                    RectangleF pillRc = new RectangleF(_rcProfs[i].X + 1.5f * s, _rcProfs[i].Y + 1.5f * s, _rcProfs[i].Width - 3f * s, _rcProfs[i].Height - 3f * s);
+                    FillRoundRect(g, pillRc, pillRc.Height * 0.5f, t.Accent, Color.Transparent, 0f);
+                }
+                else if (hov)
+                {
+                    RectangleF hovRc = new RectangleF(_rcProfs[i].X + 2f * s, _rcProfs[i].Y + 2f * s, _rcProfs[i].Width - 4f * s, _rcProfs[i].Height - 4f * s);
+                    FillRoundRect(g, hovRc, hovRc.Height * 0.5f, t.IconBtnHover, Color.Transparent, 0f);
+                }
+                Color fg = active ? t.AccentText : (hov ? t.TextPrimary : t.TextMuted);
+                DrawText(g, McpConfigBuilder.Profiles[i], active ? _fBold : _fSmall, fg, _rcProfs[i], StringAlignment.Center, false);
+            }
+        }
+
+        private void DrawGhostButton(Graphics g, TrayTheme t, float s, Rectangle rc, string text, bool hov, bool prs, Color fg)
+        {
+            Color fill = prs ? t.TilePressed : (hov ? t.TileHover : t.TileFill);
+            Color bd = hov ? t.TileBorderHover : t.TileBorder;
+            FillRoundRect(g, rc, 6f * s, fill, bd, 1f);
+            DrawText(g, text, _fSmall, hov ? t.TextPrimary : fg, rc, StringAlignment.Center, false);
+        }
+
+        private void DrawActivityFeed(Graphics g, TrayTheme t, float s, bool glass)
+        {
+            FillRoundRect(g, _rcFeedWell, 8f * s, glass ? t.WellFill : t.WellFillOpaque, t.WellBorder, 1f);
+
+            if (_entries.Count == 0)
+            {
+                RectangleF emptyRc = new RectangleF(_rcFeedWell.X + 12f * s, _rcFeedWell.Y, _rcFeedWell.Width - 24f * s, _rcFeedWell.Height);
+                DrawText(g, "Waiting for MCP / CLI commands...", _fMonoSmall, t.TextMuted, emptyRc, StringAlignment.Near, true);
+                return;
+            }
+
+            float padY = 5.5f * s;
+            float rowH = 21f * s;
+            int start = _feedScroll;
+            int end = Math.Min(_entries.Count, start + FEED_VISIBLE_ROWS);
+            bool hasScroll = (_entries.Count > FEED_VISIBLE_ROWS);
+            float rightMargin = hasScroll ? 12f * s : 6f * s;
+
+            float xTime = _rcFeedWell.X + 12f * s;
+            float wTime = 66f * s;
+            float xAct = xTime + wTime + 6f * s;
+            float wAct = 114f * s;
+            float xMs = xAct + wAct + 4f * s;
+            float wMs = 56f * s;
+            float xSt = xMs + wMs + 12f * s;
+            float wSt = Math.Max(48f * s, _rcFeedWell.Right - rightMargin - xSt);
+
+            for (int i = start; i < end; i++)
+            {
+                ActionLogEntry e = _entries[i];
+                float ry = _rcFeedWell.Y + padY + (i - start) * rowH;
+
+                DateTime local = new DateTime(e.UtcTicks, DateTimeKind.Utc).ToLocalTime();
+                string ts = local.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                string ms = e.ExecMs.ToString(CultureInfo.InvariantCulture) + "ms";
+
+                string stText;
+                Color stCol;
+                if (e.Ok)
+                {
+                    if (e.Action == "tray_pause" || e.Action == "hw_kill_pause") { stText = "PAUSED"; stCol = t.Coral; }
+                    else if (e.Action == "tray_readonly_on") { stText = "RO"; stCol = t.Amber; }
+                    else { stText = "OK"; stCol = t.Emerald; }
+                }
+                else
+                {
+                    if (e.ShortErr == "read_only_mode") { stText = "RO"; stCol = t.Amber; }
+                    else if (e.ShortErr == "user_interrupted") { stText = "PAUSED"; stCol = t.Coral; }
+                    else { stText = "ERR"; stCol = t.Coral; }
+                }
+
+                DrawText(g, ts, _fMonoSmall, t.TextMuted, new RectangleF(xTime, ry, wTime, rowH), StringAlignment.Near, false);
+                DrawText(g, e.Action, _fMonoSmall, t.TextPrimary, new RectangleF(xAct, ry, wAct, rowH), StringAlignment.Near, true);
+                DrawText(g, ms, _fMonoSmall, t.TextSecondary, new RectangleF(xMs, ry, wMs, rowH), StringAlignment.Far, false);
+                DrawText(g, stText, _fMonoSmall, stCol, new RectangleF(xSt, ry, wSt, rowH), StringAlignment.Near, true);
+            }
+
+            if (hasScroll)
+            {
+                float trackH = _rcFeedWell.Height - 12f * s;
+                float thumbH = Math.Max(18f * s, trackH * ((float)FEED_VISIBLE_ROWS / (float)_entries.Count));
+                int maxScroll = Math.Max(1, _entries.Count - FEED_VISIBLE_ROWS);
+                float ratio = (float)_feedScroll / (float)maxScroll;
+                float thumbY = _rcFeedWell.Y + 6f * s + ratio * (trackH - thumbH);
+                RectangleF thumbRc = new RectangleF(_rcFeedWell.Right - 7f * s, thumbY, 3.5f * s, thumbH);
+                FillRoundRect(g, thumbRc, 1.75f * s, t.ScrollThumb, Color.Transparent, 0f);
+            }
         }
 
         protected override void Dispose(bool disposing)
@@ -1653,6 +2304,8 @@ namespace WinSshGui
             if (disposing)
             {
                 try { _refreshTimer.Stop(); _refreshTimer.Dispose(); } catch (Exception) { }
+                try { _surface.Dispose(); } catch (Exception) { }
+                if (_win10Region != null) { try { _win10Region.Dispose(); } catch (Exception) { } _win10Region = null; }
             }
             base.Dispose(disposing);
             if (disposing)
