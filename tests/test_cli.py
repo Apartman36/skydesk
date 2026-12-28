@@ -1733,7 +1733,7 @@ class TestCliV20(unittest.TestCase):
     def test_v500_baseline_control_path_unix_limit_and_post_shot_forwarding(self):
         # 1. Baseline-1: Long TMPDIR/XDG_RUNTIME_DIR (>88B expanded with 40-char %C) falls back to /tmp/wsg-<uid>/%C
         if os.name != "nt":
-            long_tmp = "/home/anton/.hoh-gemini-openclaw-state/very-long-runtime-tmp-dir"
+            long_tmp = "/home/user/.config/very-long-runtime-tmp-dir"
             with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": long_tmp, "TMPDIR": long_tmp}, clear=False):
                 with mock.patch.object(tempfile, "gettempdir", return_value=long_tmp):
                     sock_path = self.cli.control_socket_path()

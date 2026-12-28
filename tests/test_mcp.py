@@ -1426,10 +1426,10 @@ class TestMcpServerV20(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             base_cfg = Path(tmpdir) / "laptop.json"
             base_cfg.write_text(json.dumps({
-                "host": "79601@127.0.0.1",
+                "host": "bob@127.0.0.1",
                 "ssh_port": "2224",
                 "gui_port": 18799,
-                "task_name": "HOH-Home-Laptop-GUI",
+                "task_name": "Host-Laptop-GUI",
             }), encoding="utf-8")
 
             targets_file = Path(tmpdir) / "targets.json"
@@ -1437,7 +1437,7 @@ class TestMcpServerV20(unittest.TestCase):
                 "default": "rtx",
                 "rtx": {
                     "host": "127.0.0.1",
-                    "user": "hustlePC",
+                    "user": "alice",
                     "port": 2223,
                     "identity": "~/.ssh/id_ed25519_rtx",
                     "description": "Home RTX desktop",
@@ -1486,12 +1486,12 @@ class TestMcpServerV20(unittest.TestCase):
                 self.assertEqual(sc["default"], "rtx")
                 self.assertEqual(sc["count"], 3)
                 by_name = {item["name"]: item for item in sc["targets"]}
-                self.assertEqual(by_name["rtx"]["host"], "hustlePC@127.0.0.1")
+                self.assertEqual(by_name["rtx"]["host"], "alice@127.0.0.1")
                 self.assertEqual(by_name["rtx"]["ssh_port"], 2223)
                 self.assertTrue(by_name["rtx"]["default"])
                 self.assertEqual(by_name["rtx"]["description"], "Home RTX desktop")
                 self.assertNotIn("key", by_name["rtx"])
-                self.assertEqual(by_name["laptop"]["host"], "79601@127.0.0.1")
+                self.assertEqual(by_name["laptop"]["host"], "bob@127.0.0.1")
                 self.assertEqual(by_name["laptop"]["ssh_port"], 2224)
                 self.assertEqual(by_name["local-vm"]["mode"], "local")
                 self.assertEqual(by_name["local-vm"]["gui_port"], 18811)

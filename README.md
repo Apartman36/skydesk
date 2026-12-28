@@ -10,8 +10,6 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0F172A.svg" alt="License: MIT"></a>
 </p>
 
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)
-
 **SkyDesk** is an open-source `112.5 KB` (`115,200 B`) Windows desktop automation bridge (MCP + CLI) built as a model-agnostic alternative to OpenAI Skydive for any cloud or local LLM/VLM.
 Zero third-party pip dependencies, compiled locally with built-in Windows `csc.exe`, running locally over loopback TCP, over OpenSSH (bypassing Session 0 isolation), or across parallel multi-host SSH fleets with opt-in human-like input.
 
@@ -90,7 +88,7 @@ In an extended 13-model Arena (4 Gemini Antigravity models, 3 GPT-6 Codex models
 
 ## Core Capabilities
 
-- **Auditable 7-file C# bridge (`112.5 KB` / `115,200 B`):** Compiles locally from source with built-in `.NET 4.x csc.exe /warn:4 /warnaserror /optimize` (`0` warnings, `0` WPF/NuGet deps, `0` Windows Defender threats on `MpCmdRun -ScanType 3` sig `1.467.201.0`, `200+` unit + static C# audit tests PASS).
+- **Auditable 7-file C# bridge (`112.5 KB` / `115,200 B`):** Compiles locally from source with built-in `.NET 4.x csc.exe /warn:4 /warnaserror /optimize` (`0` warnings, `0` WPF/NuGet deps, `0` Windows Defender threats on `MpCmdRun -ScanType 3` sig `1.467.201.0`, `203` unit + static C# audit tests PASS).
 - **Native `CUIAutomation8` + 32bpp DIB capture:** Direct COM `Invoke`/`Toggle`/`ExpandCollapse`/`SelectionItem` patterns, deep Chrome/Electron `RootWebArea` traversal, `PrintWindow` occluded capture, Set-of-Marks annotations, password field masking (`redact_passwords=true`), 4x BGR `diff_bbox` (`+2 ms` overhead), and automatic EN-US layout switching (`ensure_en_layout`) for chord hotkeys on non-Latin keyboards.
 - **Guardrails and kill-switch:** Hardware (`Ctrl+Alt+Pause`) and physical mouse (`>40 px`) kill-switch returning fail-closed `user_interrupted`, `strict_window_bounds`, `expect_process`/`expect_hwnd`, `preserve_user_focus`, `--read-only`, `--disable-tools`, and zero external telemetry.
 
@@ -108,6 +106,12 @@ In an extended 13-model Arena (4 Gemini Antigravity models, 3 GPT-6 Codex models
 - [`docs/SECURITY.md`](docs/SECURITY.md) : threat model, NTFS ACLs, v2 HMAC, and UIPI boundaries
 - [`docs/HUMAN_INPUT.md`](docs/HUMAN_INPUT.md) : biomechanical input model and limits
 - [`SKILL.md`](SKILL.md) / [`CONTRIBUTING.md`](CONTRIBUTING.md)
+
+## Security
+
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)
+
+See [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model, NTFS ACL hardening, mutual v2 HMAC-SHA256 authentication, and supply-chain verification (CodeQL, OpenSSF Scorecard, ClusterFuzzLite, Sigstore + SLSA v1.0).
 
 ## License
 

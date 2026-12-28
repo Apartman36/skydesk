@@ -86,6 +86,69 @@ Key takeaways:
 
 ![win-ssh-gui v1.0 to v5.0.0 release evolution](assets/chart-v5-evolution.png)
 
+### 0.5 Head-to-Head: SkyDesk v5.0.0 vs DeskDive v0.5.2 vs Windows-MCP 0.9.1
+
+Recorded on **2026-12-28** on the same Windows 11 Pro machine (`AMD Ryzen 7 8700F`, `32 GB` RAM, `NVIDIA GeForce RTX 5060 Ti 16 GB`, `2560x1440`, `ru-RU` keyboard layout) using the exact same ground-truth verifiers as `0.3` and `0.4`.
+
+- **SkyDesk v5.0.0:** `115,200 B` (`112.5 KB` / `0.11 MB`) compiled C# `.NET 4.x` bridge, `0` third-party pip dependencies, Python stdlib MCP client.
+- **DeskDive v0.5.2:** `19.50 MB` standalone native Rust binary (`19.55 MB` folder, `0` external deps), launched as `deskdive.exe mcp --headless --review-policy unattended`.
+- **Windows-MCP 0.9.1:** `158.10 MB` Python `3.14.3` venv (`83` packages, `7,488` files including FastMCP `4.2.11`, Pillow, `uiautomation`), launched as `windows-mcp.exe serve --transport stdio --no-control` with `ANONYMIZED_TELEMETRY=false`.
+
+![Head-to-Head Benchmark: SkyDesk v5.0.0 vs DeskDive v0.5.2 vs Windows-MCP 0.9.1](assets/chart-v5-vs-deskdive-windowsmcp.png)
+
+#### Layer 1: Micro-Metrics, Footprint & OpenSSH Session 0 (Local Windows 11, 2560x1440)
+
+To give both competitors their best case, DeskDive and Windows-MCP were benchmarked natively inside Interactive Session 2 over direct stdio pipes (zero TCP bridge, zero SSH latency) against SkyDesk `--local` (with SSH Linux->Win shown in parentheses).
+
+| Metric | SkyDesk v5.0.0 (local / SSH) | DeskDive v0.5.2 (local Rust) | Windows-MCP 0.9.1 (local Py 3.14) |
+| :--- | ---: | ---: | ---: |
+| Disk footprint | **0.11 MB** (`112.5 KB`, 0 deps) | 19.55 MB (Rust exe, 0 deps) | 158.10 MB (venv, 83 pkgs, 7,488 files) |
+| Idle RAM (WS / Private) | 23.70 / 19.11 MB | **16.12 / 5.14 MB** | 142.35 / 115.01 MB (3-proc tree) |
+| Peak RAM (WS / OS Peak WS / Private) | **87.20 / 98.98 / 53.26 MB** | 124.12 / 138.31 / 127.87 MB | 210.87 / 238.15 / 663.60 MB |
+| MCP cold start (`tools/list`, 3x p50) | 52.64 ms (SSH Linux: **35.46 ms**) | **39.62 ms** (Rust local win) | 1,933.38 ms (36.7x slower) |
+| MCP context tax (`tools/list` + `instructions`) | **14 tools / 15,316 ch (~3,829 tok)** (`core`: 7 / ~1,972; `realtime`: 6 / ~1,756) | 6 tools / 29,235 ch (~7,309 tok, **1.91x**) | 21 tools / 31,249 ch (~7,812 tok, **2.04x**) |
+| 1440p screenshot (7x p50 / size) | **138.57 ms** / **190.2 KB** JPEG (SSH: 303.92 ms) | 248.17 ms / 235.48 KB JPEG | 354.27 ms / 367.47 KB PNG (1080p*) |
+| UIA / snapshot fresh (Calc, 7x p50) | **21.04 ms** (40 elems) | 52.32 ms (4 nodes, 2.5x slower) | 333.30 ms (15.8x slower) |
+| UIA / snapshot repeat / cache (10x p50) | **6.41 ms** (`ttl=5s`, 10/10 hits) | 52.51 ms (no cache, 8.2x slower) | 328.12 ms (no cache, 51.2x slower) |
+| Unicode+Emoji type (30 chars, 5x p50) | **605.37 ms** (`exact=True`; SSH: 644.51 ms) | 742.06 ms (`exact=True`, needs prior observe) | 733.06 ms (`exact=True`, requires `loc`/`label`) |
+| Pure OpenSSH (Session 0) | **PASS** (native Session 2 bridge) | **FAIL** (`exit_code=1`, `os error 5`) | **FAIL** (`screen grab failed` / empty `WinDisc`) |
+
+*\*Windows-MCP 0.9.1 downscales 2560x1440 captures to 1920x1080 PNG (`scale 1.333`). SkyDesk RAM-diet numbers (`23.70 / 19.11 MB` idle, `87.20 / 53.26 MB` peak WS/Private, `98.98 MB` OS Peak WS, `138.57 ms` 1440p shot, `52.64 ms` cold start, `21.04 / 6.41 ms` UIA) and schema counts (`15,316 / 7,887 / 7,024` chars) were verified on final commit `c0affc1` (`115,200 B`); SSH latency, Unicode typing, and Layer 2 Arena ran on `v5.0.0` RC `7986b28`.*
+
+Technical notes:
+- DeskDive rejects consecutive `desktop_act` calls without an intervening observation (`nack: Stale observation`) and blocks 3+ identical consecutive actions.
+- Windows-MCP `Type` requires an explicit `loc=[x,y]` or `label` argument; over pure OpenSSH Session 0, stdio fails because Session 0 only sees the empty `WinDisc` desktop.
+
+#### Layer 2: Multi-Model GUI Agent Arena (3 Models x 3 Tasks = 9 Runs Each)
+
+Tasks: `T2_notepad` (Unicode + emoji exact readback), `T4_chrome_form` (Incognito Chrome form -> `RESULT_OK: Anton Sarychev|Architect|yes`), `T5_paint_house` (MS Paint house, strict `frame_hash` + `0.4% <= ink_pct <= 25.0%` + `bbox >= 60x60`). Because DeskDive and Windows-MCP fail under OpenSSH Session 0, Layer 2 bridged both via a byte-transparent Interactive Session-2 TCP-to-stdio multiplexer over SSH `-L`. On `Qwen4-35B-A3B`, `llama-server` context was raised to `-c 16384 -ctk q8_0 -ctv q8_0` so DeskDive's `~9.1K` Turn-1 prompt would not auto-fail on `8K` context.
+
+| Model | Tool Server | Score | T2 Notepad | T4 Chrome | T5 Paint | Calls | Errs | Turn-1 PT (local) | Total Tokens | Wall |
+| :--- | :--- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| `Qwen3.5-4B (Q8_0)` | SkyDesk v5.0.0 | **2/3** | PASS | FAIL | PASS (0.849%) | **15** | **0** | **~1,350** | **63,216** | **65.3s** |
+| `Qwen3.5-4B (Q8_0)` | DeskDive v0.5.2 | 1/3 | PASS | FAIL | FAIL (0.0%) | 18 | 13 | 9,164-9,222 | 228,024 | 78.7s |
+| `Qwen3.5-4B (Q8_0)` | Windows-MCP 0.9.1 | **2/3** | PASS | FAIL | PASS (0.413%) | 18 | **0** | 6,878-6,950 | 179,389 | 72.6s |
+| `Qwen4-35B-A3B (UD-IQ4_NL)` | SkyDesk v5.0.0 | **2/3** | PASS | FAIL | PASS (0.809%) | **12** | **1** | **~1,240** | **40,083** | **77.1s** |
+| `Qwen4-35B-A3B (UD-IQ4_NL)` | DeskDive v0.5.2 | 1/3 | PASS | FAIL | FAIL (0.136%) | 18 | 6 | 9,066-9,124 | 231,184 | 177.0s |
+| `Qwen4-35B-A3B (UD-IQ4_NL)` | Windows-MCP 0.9.1 | **2/3** | PASS | FAIL | PASS (0.986%) | 26 | 2 | 6,780-6,852 | 138,750 | 145.7s |
+| `gpt-6.1-terra` (Codex 0.180) | SkyDesk v5.0.0 | **3/3** | PASS | PASS | PASS (1.014%) | **17** | **0** | (full 14 tools) | **259,250** | **64.6s** |
+| `gpt-6.1-terra` (Codex 0.180) | DeskDive v0.5.2 | 1/3 | PASS | FAIL | FAIL (0.0%) | 20 | 16 | (full 6 tools) | 573,411 | 94.3s |
+| `gpt-6.1-terra` (Codex 0.180) | Windows-MCP 0.9.1 | **3/3** | PASS | PASS | PASS (0.959%) | 22 | **0** | (full 21 tools) | 334,162 | 68.1s |
+
+**Aggregate Layer 2 Totals (3 Models x 3 Tasks = 9 Runs Each):**
+
+| Tool Server | Total Score | Pass Rate | Total Calls | Total Errors | Total Tokens | Total Wall |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| **SkyDesk v5.0.0** | **7/9** | **77.8%** | **44** | **1** | **362,549** | **207.0s** |
+| **Windows-MCP 0.9.1** | **7/9** | **77.8%** | 66 (1.50x) | 2 | 652,301 (1.80x) | 286.3s (1.38x) |
+| **DeskDive v0.5.2** | 3/9 | 33.3% | 56 (1.27x) | **35** | 1,032,619 (2.85x) | 350.0s (1.69x) |
+
+*Fairness note: On `gpt-6.1-terra` (Codex CLI), all three servers exposed their unmodified full native MCP `tools/list` (14 vs 6 vs 21 tools), and SkyDesk finished fastest (`64.6s`), with fewest calls (`17`), `0` errors, and `22%` fewer tokens than Windows-MCP (`55%` fewer than DeskDive). On local VLMs, SkyDesk used its compact 9-tool core schema (`~1.3K` Turn-1 tokens), while DeskDive (6 tools, no smaller profile) and Windows-MCP (21 default tools) exposed their native tool lists verbatim.*
+
+Honest summary:
+- **Where SkyDesk v5.0.0 wins:** Smallest footprint (`0.11 MB` / `112.5 KB`, `0` pip deps), only server passing pure OpenSSH Session 0 natively, lowest Peak RAM under 1440p load (`87.2 / 53.3 MB` vs DeskDive `124.1 / 127.9 MB` and Windows-MCP `210.9 / 663.6 MB`), fastest 1440p capture (`138.6 ms`), fastest UIA (`21.0 ms` fresh / `6.4 ms` cached), flat LLM-friendly schemas (`1` error vs DeskDive's `35` schema/state errors), and lowest Layer 2 tokens (`362.5K` vs `652.3K` / `1,032.6K`) and wall time (`207.0s`).
+- **Where competitors beat SkyDesk v5.0.0:** DeskDive v0.5.2 wins local Windows cold start (`39.6 ms` vs `52.6 ms`) and idle RAM (`16.1 / 5.1 MB` vs `23.7 / 19.1 MB`) thanks to native Rust with no `.NET` CLR baseline. Windows-MCP 0.9.1 tied SkyDesk `7/9` overall and finished `T4_chrome_form` faster on `gpt-6.1-terra` (`21.4s` / `8` calls / `116.5K` tok vs `24.8s` / `14` calls / `146.5K` tok) thanks to concise numbered DOM labels (`Snapshot(use_dom=True)` -> `Click(label=...)` / `Type(label=...)`).
+
 ---
 
 ## 1. Head-to-Head Benchmark: `win-ssh-gui v4.0.0` vs Windows Computer-Use MCP Servers
@@ -258,7 +321,7 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 | **Gen 4 (`v1.0.0`, ControlMaster)** | 27 KB C# `.exe` + `ssh -W` + `ControlMaster` + `batch` | 529 ms | ~600 ms | 1.05 s (JPEG) | 27 KB / ~8-24 MB |
 | **Gen 5 (`v2.5.0`, Persistent SSH)** | 97.0 KB C# `.exe` + Persistent `ssh -W` + v2-only HMAC | **61.7 ms** | **64.2 ms** | **167 ms (JPEG)** | 97.0 KB / ~24 MB active |
 | **Gen 6 (`v4.0.0`, `--local` TCP & Parallel MCP)** | 85.5 KB 6-file C# `.exe` (0 WPF) + `win_ssh_gui/mcp/` + Parallel Multi-Target + UIA Cache/Diff + Kill-Switch | **0.59 ms** | **1.11 ms** | **9.8 ms (JPEG)** | 85.5 KB / ~24 MB bridge RSS |
-| **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | **112.5 KB 7-file C# `.exe` + `--profile realtime` (`1.76K` tok) + UIA Patterns + `ensure_en_layout` + 4x BGR `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input + Zero-LOH Hash/Dedup Diet** | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **144.4 ms** (1440p) / **130.8 ms** (realtime 960p) | **112.5 KB / `30.2 MB` fresh WS, `20.7 MB` fresh Private** |
+| **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | **112.5 KB 7-file C# `.exe` + `--profile realtime` (`1.76K` tok) + UIA Patterns + `ensure_en_layout` + 4x BGR `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input + Zero-LOH Hash/Dedup Diet** | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **138.6 ms** (1440p) / **130.8 ms** (realtime 960p) | **112.5 KB / `23.7 MB` fresh WS, `19.1 MB` fresh Private** |
 
 ---
 
