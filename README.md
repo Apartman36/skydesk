@@ -44,6 +44,14 @@ JSON config for Cursor, Antigravity (`~/.gemini/config/mcp_config.json` / `%USER
 
 *Backward compatibility: SkyDesk was previously published as `win-ssh-gui`. Existing commands (`pip install win-ssh-gui`, `win-ssh-gui`, `win-ssh-gui-mcp`), `WIN_SSH_GUI_*` environment variables (fallback for `SKYDESK_*`), `~/.config/win-ssh-gui/config.json`, and `win_gui_*` MCP tool names remain 100% supported as aliases.*
 
+## Key Features
+
+- **Parallel Multi-Host SSH Fleet (`--targets`):** Drive multiple Windows desktops or VMs concurrently from one MCP process with per-target FIFO locks, isolated caches, and native OpenSSH Session 0 bypass.
+- **Biomechanical Human-Like Input (`--human`):** Opt-in `subtle`/`natural`/`casual` profiles (default `off`) with Sigma-Lognormal pointer velocity, Meyer submovements, 8-12 Hz OU tremor, and per-key QWERTY cadence for canvas strokes, hover menus, and natural demos.
+- **Realtime MCP Profile + UIA Cache:** 6-tool `--profile realtime` (`~1,756` tokens), sticky `--region` ROI, `--if-changed-from auto`, 4x BGR `diff_bbox`, and `6.4 ms` cached `CUIAutomation8` queries (`--profile core` `~1,972` tok, `full` `~3,829` tok).
+- **Native COM Patterns + Non-Latin Hotkeys:** Direct `Invoke`/`Toggle`/`ExpandCollapse`/`SelectionItem` patterns, deep Chrome/Electron `RootWebArea` traversal, `redact_passwords`, and automatic EN-US layout switching (`ensure_en_layout`) so `Ctrl+C`/`Ctrl+V`/`Ctrl+S` never break on RU/non-Latin layouts.
+- **112.5 KB Native C# + Hardware Kill-Switch:** Zero third-party pip dependencies, compiled locally via built-in `csc.exe` (`0` warnings, `0` Defender threats, `53.3 MB` peak private RAM), with `Ctrl+Alt+Pause` and physical mouse yank (`>40 px`) fail-closed interruption.
+
 ## Head-to-Head Benchmark: SkyDesk v5.0.0 vs DeskDive v0.5.2 vs Windows-MCP 0.9.1
 
 Measured live on the same Windows 11 Pro machine (`Ryzen 7 8700F`, `32 GB` RAM, `RTX 5060 Ti 16 GB`, `2560x1440`, `ru-RU` keyboard layout). DeskDive and Windows-MCP were benchmarked locally inside Interactive Session 2 for their best-case latency; Layer 2 ran 3 models (`Qwen3.5-4B Q8_0`, `Qwen4-35B-A3B UD-IQ4_NL`, `gpt-6.1-terra`) across 3 ground-truth tasks (`T2` Notepad Unicode+Emoji, `T4` Chrome multi-field form, `T5` MS Paint house = 9 runs per server).
