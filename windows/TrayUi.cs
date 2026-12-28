@@ -1617,9 +1617,9 @@ namespace WinSshGui
         public static readonly string[] Profiles = new string[] { "core", "realtime", "full" };
         public static readonly string[] ProfileDescs = new string[]
         {
-            "Recommended \u00B7 7 tools \u00B7 small context",
+            "Recommended \u00B7 7 tools \u00B7 CLI also has frontier & local-sgr",
             "Fast \u00B7 6 tools \u00B7 diffs & ROI",
-            "All 14 tools \u00B7 UIA, scroll, drag"
+            "All 15 tools \u00B7 UIA, launch, scroll, drag"
         };
         public static readonly string[] Motions = new string[] { "off", "subtle", "natural", "casual" };
         public static readonly string[] MotionDescs = new string[]

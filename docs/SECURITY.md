@@ -1,8 +1,8 @@
-# Security Model & OS Boundaries (`v5.2.0`)
+# Security Model & OS Boundaries (SkyDesk `v5.2.0`)
 
 ## Threat Model
 
-`win-ssh-gui` grants programmatic Windows desktop visibility and GUI input in two modes: **local (`--local`)** on Windows / Windows VMs and **remote over SSH** (including reverse-SSH tunnels behind NAT). It is designed for **personal, owner-authorized** machines and isolated VMs.
+SkyDesk (formerly `win-ssh-gui`) grants programmatic Windows desktop visibility and GUI input in two modes: **local (`--local`)** on Windows / Windows VMs and **remote over SSH** (including reverse-SSH tunnels behind NAT). It is designed for **personal, owner-authorized** machines and isolated VMs.
 
 ### Built-in Protections
 
@@ -10,13 +10,13 @@
 2. **v2-Only Mutual HMAC-SHA256 Challenge-Response (anti-port-squatting & anti-downgrade):**
    - On multi-user Windows hosts, TCP loopback ports are host-global. Before ever transmitting credentials, clients send `{"action":"auth_challenge","nonce":"<32-hex>"}` (zero secrets on the wire) and verify the listener's `HMAC-SHA256(token, "wsg-srv:" + nonce)` proof locally.
    - If another local user squatted on the port, proof verification fails with `error_code: "untrusted_listener"` and the secret token is **never revealed**.
-   - **Strict v2-only default:** The C# listener (`_allowV1 = false`) rejects plaintext v1 `"token"` requests with `error_code: "unauthorized"` even if the token is valid, and both `--local` and SSH clients (including local shutdown helpers) refuse downgrade to v1 plaintext auth unless explicitly opted in (`--allow-v1` on listener; `--allow-v1-fallback` / `WIN_SSH_GUI_ALLOW_V1_FALLBACK=1` on client).
+   - **Strict v2-only default:** The C# listener (`_allowV1 = false`) rejects plaintext v1 `"token"` requests with `error_code: "unauthorized"` even if the token is valid, and both `--local` and SSH clients (including local shutdown helpers) refuse downgrade to v1 plaintext auth unless explicitly opted in (`--allow-v1` on listener; `--allow-v1-fallback` / `SKYDESK_ALLOW_V1_FALLBACK=1` / `WIN_SSH_GUI_ALLOW_V1_FALLBACK=1` on client).
 3. **Browser DNS rebinding & CSRF immunity:** Raw NDJSON over loopback TCP (no HTTP/SSE/WebSocket). Any browser `fetch`/`XHR` fails JSON parsing on line 1 and immediately closes the socket.
 4. **TOCTOU-free token creation, owner-only NTFS ACLs & full ancestor reparse-point/junction refusal:**
    - 192-bit CSPRNG hex token (`win-ssh-gui.token`, 48 hex chars), created empty with owner+SYSTEM `FileSecurity`, atomically swapped via `File.Replace` and fail-closed `HardenTokenAcl`.
    - Non-destructive `EnsureTokenDirectorySecure`: owner+SYSTEM `DirectorySecurity` is applied *only* when creating a new directory; pre-existing directory ACLs are never stripped or overwritten.
-   - C# walks all existing path ancestors (`EnsurePathSafeNoReparsePoints`) refusing `FileAttributes.ReparsePoint`; Python 3.9-3.12 refuses POSIX symlinks and Windows NTFS junctions (`os.path.isjunction` + `FILE_ATTRIBUTE_REPARSE_POINT`), while permitting macOS system root symlinks (`/tmp -> /private/tmp`, `/var -> /private/var`) during ancestor checks without relaxing user symlink refusal.
-   - SSH mode caches remote tokens under host/port/path-keyed files (`~/.config/win-ssh-gui/tokens/<sha256[:16]>.token`, `0600` atomic write) so separate hosts never collide or leak tokens across targets.
+   - C# walks all existing path ancestors (`EnsurePathSafeNoReparsePoints`) refusing `FileAttributes.ReparsePoint`; Python 3.11+ refuses POSIX symlinks and Windows NTFS junctions (`os.path.isjunction` + `FILE_ATTRIBUTE_REPARSE_POINT`), while permitting macOS system root symlinks (`/tmp -> /private/tmp`, `/var -> /private/var`) during ancestor checks without relaxing user symlink refusal.
+   - SSH mode caches remote tokens under host/port/path-keyed files (`~/.config/skydesk/tokens/<sha256[:16]>.token`, legacy fallback `~/.config/win-ssh-gui/tokens/`, `0600` atomic write) so separate hosts never collide or leak tokens across targets.
 5. **Hardware, Physical Mouse & Tray Safety Controls (`user_interrupted` / `read_only_mode`):**
    - `CheckHardwareKillSwitch` checks **`Ctrl+Alt+Pause`**, laptop-friendly **`Ctrl+Alt+Backspace`**, and `_uiPaused` before every `batch` step (including step 0), during `pace_ms` sleeps, during `wait_for`, and during `drag`/`--human` trajectories.
    - `CheckMutatingAllowed()` wraps both `CheckHardwareKillSwitch()` and `Program.IsUiReadOnly` across `InputSend.cs` (`MouseClick`, `MouseDrag`, `MouseScroll`, `SendUnicodeText`), `HumanInput.cs` (`MoveCursor`, `Approach`, `ClickAtCurrent`, `DragFromCurrent`, `ScrollAtCurrent`, `TypeText`, `SendVkCombo`), `WindowManager.cs` (`LaunchProcess`), `Program.cs`, and `UiaTree.cs`, ensuring switching the tray to `Watch only` (`Read-Only`) aborts in-flight mutating operations immediately (`error_code: "read_only_mode"`, `read_only: true`, `retryable: false`).

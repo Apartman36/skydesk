@@ -29,6 +29,9 @@ jobs:
           $sz = (Get-Item win-ssh-gui.exe).Length
           Write-Host "Compiled win-ssh-gui.exe successfully ($sz bytes)"
           if ($sz -gt 262144) { throw "Unexpected binary size: $sz bytes (limit 262144)" }
+      - name: Verify compiled binary size matches docs/METRICS.json
+        shell: pwsh
+        run: python scripts/check_consistency.py --check-binary win-ssh-gui.exe --size-tolerance-bytes 4096
       - name: Run live Windows --local E2E smoke test (v5.2.0)
         shell: pwsh
         run: |
@@ -149,7 +152,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Syntax & CLI checks
         run: |
-          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py scripts/bench_e2e.py win_ssh_gui/entry.py win_ssh_gui/recipes.py win_ssh_gui/mcp/__init__.py win_ssh_gui/mcp/schemas.py win_ssh_gui/mcp/coord_space.py win_ssh_gui/mcp/targets.py win_ssh_gui/mcp/uia_cache.py win_ssh_gui/mcp/handlers.py win_ssh_gui/mcp/server.py
+          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py scripts/bench_e2e.py scripts/check_consistency.py win_ssh_gui/entry.py win_ssh_gui/recipes.py win_ssh_gui/mcp/__init__.py win_ssh_gui/mcp/schemas.py win_ssh_gui/mcp/coord_space.py win_ssh_gui/mcp/targets.py win_ssh_gui/mcp/uia_cache.py win_ssh_gui/mcp/handlers.py win_ssh_gui/mcp/server.py
           python3 cli/win-ssh-gui --version
           python3 cli/win-ssh-gui --help >/dev/null
           python3 cli/win-ssh-gui init --help >/dev/null
@@ -158,6 +161,8 @@ jobs:
           python3 cli/win-ssh-gui launch --help >/dev/null
           python3 cli/win-ssh-gui mcp-config --local --client antigravity >/dev/null
           python3 cli/win-ssh-gui click-uia --help >/dev/null
+      - name: Release metadata & doc consistency gate
+        run: python3 scripts/check_consistency.py
       - name: Packaging sdist -> wheel smoke check
         run: |
           python3 -m pip install --quiet --require-hashes -r .github/requirements-build.txt

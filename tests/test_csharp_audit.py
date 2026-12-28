@@ -1134,6 +1134,10 @@ class TestCSharpV20Audit(unittest.TestCase):
             "skydesk-icon.png",
             "skydesk-banner.svg",
             "skydesk-banner.png",
+            "skydesk-banner-light.svg",
+            "skydesk-banner-light.png",
+            "chart_v520_overview.png",
+            "chart_v520_overview_dark.png",
             "chart-v5-vs-deskdive-windowsmcp.png",
         ):
             p = assets_dir / fname
@@ -1141,8 +1145,14 @@ class TestCSharpV20Audit(unittest.TestCase):
 
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("docs/assets/skydesk-banner.png", readme)
-        self.assertIn("docs/assets/chart-v5-vs-deskdive-windowsmcp.png", readme)
+        self.assertIn("docs/assets/skydesk-banner-light.png", readme)
+        self.assertIn("docs/assets/chart_v520_overview.png", readme)
+        self.assertIn("docs/assets/chart_v520_overview_dark.png", readme)
         self.assertIn("uvx --from skydesk skydesk-mcp", readme)
+        for rel in ("README.zh-CN.md", "docs/i18n/README.ru.md", "docs/i18n/README.ja.md", "docs/METRICS.json", "scripts/check_consistency.py"):
+            self.assertTrue((REPO_ROOT / rel).is_file(), f"Missing storefront/consistency file: {rel}")
+        ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/check_consistency.py", ci_txt)
 
     def test_v510_native_system_tray_gui_invariants(self):
         tray_src = self.cs_files["TrayUi.cs"]

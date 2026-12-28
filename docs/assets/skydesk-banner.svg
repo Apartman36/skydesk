@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-label="SkyDesk banner: Open-source Windows alternative to OpenAI Skydive for any LLM">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-label="SkyDesk banner: Native Windows Computer Use driver for any LLM">
   <defs>
     <linearGradient id="bannerBg" x1="0" y1="0" x2="1280" y2="360" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#0B1221"/>
@@ -95,24 +95,24 @@
     </text>
 
     <text x="2" y="208" font-family="Liberation Sans, DejaVu Sans, sans-serif" font-size="27" font-weight="400" fill="#CBD5E1">
-      Open-source Windows alternative to OpenAI Skydive for any LLM
+      Native Windows Computer Use driver for any LLM
     </text>
 
     <g transform="translate(2, 238)" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="14" font-weight="700">
       <rect x="0" y="0" width="124" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
-      <text x="62" y="21" text-anchor="middle" fill="#38BDF8">110 KB C#</text>
+      <text x="62" y="21" text-anchor="middle" fill="#38BDF8">218 KB C#</text>
 
-      <rect x="138" y="0" width="132" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
-      <text x="204" y="21" text-anchor="middle" fill="#CBD5E1">0 pip deps</text>
+      <rect x="138" y="0" width="130" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
+      <text x="203" y="21" text-anchor="middle" fill="#CBD5E1">0 pip deps</text>
 
-      <rect x="284" y="0" width="194" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
-      <text x="381" y="21" text-anchor="middle" fill="#CBD5E1">Local + SSH Fleet</text>
+      <rect x="282" y="0" width="194" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
+      <text x="379" y="21" text-anchor="middle" fill="#CBD5E1">Local + SSH Fleet</text>
 
-      <rect x="492" y="0" width="132" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
-      <text x="558" y="21" text-anchor="middle" fill="#CBD5E1">MCP + CLI</text>
+      <rect x="490" y="0" width="148" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
+      <text x="564" y="21" text-anchor="middle" fill="#CBD5E1">Fluent 2 GUI</text>
 
-      <rect x="638" y="0" width="76" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
-      <text x="676" y="21" text-anchor="middle" fill="#94A3B8">MIT</text>
+      <rect x="652" y="0" width="118" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
+      <text x="711" y="21" text-anchor="middle" fill="#94A3B8">MCP + CLI</text>
     </g>
   </g>
 </svg>

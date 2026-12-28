@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "project": "SkyDesk",
+  "package_name": "skydesk",
+  "mcp_registry_name": "io.github.Apartman36/skydesk",
+  "version": "5.2.0",
+  "tests_passed": 223,
+  "local_sgr_jump": "0/6 -> 2/3",
+  "binary": {
+    "bytes": 223232,
+    "kb_display": "218 KB",
+    "kb_exact": "218.0 KB",
+    "ci_max_bytes": 262144,
+    "cs_file_count": 8,
+    "sha256": "9A7669E6D7C19500155FFD0919A653C1BC3AECAB332422F2B82A6AD4BFFC59D9",
+    "defender_threats": 0
+  },
+  "profiles": {
+    "full": {
+      "tools": 15,
+      "tools_chars": 17238,
+      "instructions_chars": 459,
+      "total_chars": 17697,
+      "est_tokens": 4424
+    },
+    "frontier": {
+      "tools": 7,
+      "tools_chars": 3656,
+      "instructions_chars": 368,
+      "total_chars": 4024,
+      "est_tokens": 1006
+    },
+    "local-sgr": {
+      "tools": 7,
+      "tools_chars": 4534,
+      "instructions_chars": 566,
+      "total_chars": 5100,
+      "est_tokens": 1275
+    },
+    "core": {
+      "tools": 7,
+      "tools_chars": 7985,
+      "instructions_chars": 415,
+      "total_chars": 8400,
+      "est_tokens": 2100
+    },
+    "realtime": {
+      "tools": 6,
+      "tools_chars": 7124,
+      "instructions_chars": 309,
+      "total_chars": 7433,
+      "est_tokens": 1858
+    }
+  },
+  "localized_readmes": [
+    "README.md",
+    "README.zh-CN.md",
+    "docs/i18n/README.ru.md",
+    "docs/i18n/README.ja.md"
+  ],
+  "forbidden_current_terms": [
+    {
+      "pattern": "\\b110(?:\\.0)?\\s*KB\\b",
+      "reason": "Legacy banner size 110 KB presented as current (current is 218 KB / 223,232 B)"
+    },
+    {
+      "pattern": "\\b112\\.5\\s*KB\\b",
+      "reason": "Legacy v5.0.0 headless size presented as current (current is 218 KB / 223,232 B)"
+    },
+    {
+      "pattern": "\\b164(?:\\.0)?\\s*KB\\b",
+      "reason": "Legacy pre-release v5.1.0 draft size (current is 218 KB / 223,232 B)"
+    },
+    {
+      "pattern": "\\b180(?:\\.0)?\\s*KB\\b",
+      "reason": "Legacy v5.1.0 binary size presented as current (current is 218 KB / 223,232 B)"
+    },
+    {
+      "pattern": "\\b14\\s+(?:core\\s+)?tools\\b",
+      "reason": "Legacy v5.0.0 tool count (current full profile has 15 tools including win_gui_launch)"
+    },
+    {
+      "pattern": "(?<!ex-)\\bWindsurf\\b",
+      "reason": "Legacy primary client name Windsurf (replaced by Devin Desktop; only alias/ex-Windsurf permitted)"
+    }
+  ],
+  "historical_line_markers": [
+    "v5.0.0",
+    "v5.1.0",
+    "v4.0.0",
+    "v3.",
+    "gen 1",
+    "gen 2",
+    "gen 3",
+    "historical-ok",
+    "head-to-head",
+    "headless"
+  ]
+}

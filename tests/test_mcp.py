@@ -3604,6 +3604,13 @@ class TestMcpServerV20(unittest.TestCase):
         fr_chars = len(json.dumps(fr_tools, separators=(",", ":"))) + len(self.mcp.get_server_instructions())
         self.assertLessEqual(fr_chars, 4500)
         self.assertTrue(all("outputSchema" not in t for t in fr_tools))
+        for t in fr_tools:
+            ann = t.get("annotations", {})
+            self.assertIsInstance(ann.get("readOnlyHint"), bool, f"frontier.{t['name']} missing readOnlyHint")
+            self.assertIsInstance(ann.get("destructiveHint"), bool, f"frontier.{t['name']} missing destructiveHint")
+            if t["name"] in ("win_gui_shot", "win_gui_status"):
+                self.assertTrue(ann["readOnlyHint"])
+                self.assertFalse(ann["destructiveHint"])
 
         self.mcp.configure_runtime(profile="frontier", read_only=True, recipes=False, targets="", disable_tools=set())
         self.assertEqual({t["name"] for t in self.mcp.get_active_tools()}, {"win_gui_shot", "win_gui_status"})
@@ -3619,7 +3626,13 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertIn("For dropdowns/menus pass want_shot=true, shot_annotate=true.", self.mcp.get_server_instructions())
         for t in sgr_tools:
             self.assertNotIn("outputSchema", t)
-            if t["name"] != "win_gui_shot":
+            ann = t.get("annotations", {})
+            self.assertIsInstance(ann.get("readOnlyHint"), bool, f"local-sgr.{t['name']} missing readOnlyHint")
+            self.assertIsInstance(ann.get("destructiveHint"), bool, f"local-sgr.{t['name']} missing destructiveHint")
+            if t["name"] == "win_gui_shot":
+                self.assertTrue(ann["readOnlyHint"])
+                self.assertFalse(ann["destructiveHint"])
+            else:
                 self.assertIn("reason", t["inputSchema"].get("required", []))
                 self.assertEqual(next(iter(t["inputSchema"]["properties"])), "reason")
 

@@ -1,6 +1,6 @@
 # Human-Like Input Pacing (Experimental, Opt-In)
 
-`win-ssh-gui` defaults to fast, instant synthetic input (`human="off"`). An optional, experimental **human-like input pacing** mode (`subtle`, `natural`, `casual`) is available for UI workflows where smooth cursor traversal and paced keystrokes improve reliability or observability.
+SkyDesk (`skydesk`, legacy alias `win-ssh-gui`) defaults to fast, instant synthetic input (`human="off"`). An optional, experimental **human-like input pacing** mode (`subtle`, `natural`, `casual`) is available for UI workflows where smooth cursor traversal and paced keystrokes improve reliability or observability.
 
 > **Opt-In (Default `off`):** This feature is disabled by default (`off`). When disabled or omitted, the listener executes the exact fast path with zero extra latency or behavioral changes. Developed on `feat/human-input` / `feat/human-biomech` and shipped in `v5.0.0`.
 
@@ -49,37 +49,37 @@
 
 1. Per-call `human` parameter (MCP tool call or batch step — including `"off"` to force fast mode for a single call)
 2. CLI / MCP server flag (`--human off|subtle|natural|casual`)
-3. Environment variable (`WIN_SSH_GUI_HUMAN`)
-4. Config file (`"human"` key in `~/.config/win-ssh-gui/config.json`)
+3. Environment variable (`SKYDESK_HUMAN`, legacy alias `WIN_SSH_GUI_HUMAN`)
+4. Config file (`"human"` key in `~/.config/skydesk/config.json`, legacy fallback `~/.config/win-ssh-gui/config.json`)
 5. Default: `"off"`
 
-### CLI (`win-ssh-gui`)
+### CLI (`skydesk` / `win-ssh-gui`)
 
 ```bash
 # Single command
-win-ssh-gui --local click 640 420 --human natural
-win-ssh-gui --local drag 120 300 620 300 --human subtle
-win-ssh-gui --local type "Hello, world!" --human casual
+skydesk --local click 640 420 --human natural
+skydesk --local drag 120 300 620 300 --human subtle
+skydesk --local type "Hello, world!" --human casual
 
-# Environment default for a session
-export WIN_SSH_GUI_HUMAN=natural
-win-ssh-gui --local click 640 420
+# Environment default for a session (WIN_SSH_GUI_HUMAN also supported)
+export SKYDESK_HUMAN=natural
+skydesk --local click 640 420
 
 # Deterministic seed for reproducible testing
-win-ssh-gui --local click 640 420 --human natural --human-seed 42
+skydesk --local click 640 420 --human natural --human-seed 42
 ```
 
-### MCP Server (`win-ssh-gui-mcp`)
+### MCP Server (`skydesk-mcp` / `win-ssh-gui-mcp`)
 
 Set a server-wide default via CLI flag or environment variable:
 
 ```bash
-win-ssh-gui-mcp --local --human natural
+skydesk-mcp --local --human natural
 # or
-WIN_SSH_GUI_HUMAN=subtle win-ssh-gui-mcp --local
+SKYDESK_HUMAN=subtle skydesk-mcp --local
 ```
 
-Or override per tool call on any of the 7 input tools (`win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_batch`):
+Or override per tool call on any of the 8 input tools (`win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_drag_scroll`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_batch`):
 
 ```json
 {

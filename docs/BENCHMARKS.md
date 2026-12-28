@@ -17,9 +17,9 @@ Verified live on **2026-12-28** on the same Windows 11 Pro machine (`DESKTOP-04E
 | :--- | :--- | :--- |
 | Compiled `.exe` (`csc.exe /warn:4 /warnaserror /optimize`, 8 `.cs`) | **`223,232` B (`218.00 KB`)** | `0` warnings, `0` errors (`172.7 ms`), SHA-256 `9A7669E6...` |
 | Windows Defender (`MpCmdRun.exe -Scan -ScanType 3`, RTP ON) | **`0` threats** (exit `0`) | Sig `1.469.10.0`; zero `Process.Start` or `SetWindowsHookEx` |
-| Idle RAM & CPU (Control Panel open, 16 logical cores) | **`37.3–38.6 MB` Private** / **`0.06–0.19%` total CPU** | Settings overlay **`0.06%`** (`9.3 ms/s`); steady Connect tab **`0.17%`** |
-| MCP `--profile frontier` (7 tools, `tools/list` + `instructions`) | **`3,976` chars (`~994` tok)** | **`-52.7%` tokens vs `core`** (`8,400` chars / `~2,100` tok) |
-| MCP `--profile local-sgr` (7 SGR tools + instructions) | **`5,076` chars (`~1,269` tok)** | Compact `e1..eN` lines (`-66%` runtime tokens/shot vs JSON) |
+| Idle RAM & CPU (Control Panel open, 16 logical cores) | **`37.3–38.6 MB` Private** / **`0.06–0.17%` idle CPU** | Settings overlay **`0.06%`** (`9.3 ms/s`); steady Connect tab **`0.17%`** |
+| MCP `--profile frontier` (7 tools, `tools/list` + `instructions`) | **`4,024` chars (`~1,006` tok)** | **`-52.1%` tokens vs `core`** (`8,400` chars / `~2,100` tok) |
+| MCP `--profile local-sgr` (7 SGR tools + instructions) | **`5,100` chars (`~1,275` tok)** | Compact `e1..eN` lines (`-66%` runtime tokens/shot vs JSON) |
 | Unit + static C# audit tests | **`223/223` PASS** | Includes `win_gui_launch`, `notifications/cancelled`, `frontier`, `local-sgr` |
 
 ### `T4_chrome_form` Head-to-Head: `v5.0.0` Baseline (`0/6`) vs `v5.2.0 --profile local-sgr` (`2/3`)
@@ -132,8 +132,6 @@ Key takeaways:
 - **Antigravity stayed `12/12 (100.0%)` while reducing tokens across all 4 models (`-15.8%` aggregate, `1,810,465 -> 1,525,223`):** `Neon Low` dropped `-38.3%`, `Neon Medium` `-9.8%`, `Helium Low` `-8.1%` (wall `-30.6%`, errors `1 -> 0`), and `Helium Medium` `-5.9%`. Wall-time shifts on `Neon Low` and `Helium Medium` reflect cloud API `tok/s` variance (`592 -> 166` and `515 -> 130 tok/s`).
 - **Local VLMs cut total wall time by `-11.6%` (`606.2s -> 536.0s`):** `Qwen3.5-9B` ran `-43.9%` faster (`125.8s -> 70.6s`, tokens `-17.0%`) and `Qwen3.8-27B` `-8.3%` faster (`304.9s -> 279.8s`). All 6 local quantized VLMs still scored `0/6` on `T4_chrome_form` within 8 turns, showing multi-control browser forms remain harder for 1B-35B local VLMs than frontier cloud models (`7/7` cloud models passed `T4` in `v5.0.0`).
 - **Strata CLI note:** `strata 0.2.44` (`strata launch --plan`) rejected the local custom 2-shard `Qwen4-35B-A3B` `UD-IQ4_NL` GGUF with exit code `5`, so `Qwen4-35B-A3B` ran cleanly via `llama-server.exe` CUDA 12 in both `v4.0.0` and `v5.0.0`.
-
-![win-ssh-gui v1.0 to v5.0.0 release evolution](assets/chart-v5-evolution.png)
 
 ### 0.5 Head-to-Head: SkyDesk v5.0.0 vs DeskDive v0.5.2 vs Windows-MCP 0.9.1
 
@@ -372,7 +370,7 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 | **Gen 6 (`v4.0.0`, `--local` TCP & Parallel MCP)** | 85.5 KB 6-file C# `.exe` (0 WPF) + `win_ssh_gui/mcp/` + Parallel Multi-Target + UIA Cache/Diff + Kill-Switch | **0.59 ms** | **1.11 ms** | **9.8 ms (JPEG)** | 85.5 KB / ~24 MB bridge RSS |
 | **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | 112.5 KB 7-file C# `.exe` + `--profile realtime` (`1.76K` tok) + UIA Patterns + `ensure_en_layout` + 4x BGR `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input + Zero-LOH Hash/Dedup Diet | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **138.6 ms** (1440p) / **130.8 ms** (realtime 960p) | 112.5 KB / `23.7 MB` fresh WS, `19.1 MB` fresh Private |
 | **Gen 8 (`v5.1.0`, Fluent 2 Tray GUI + macOS/Linux Hardening)** | 180.0 KB (`184,320` B) 8-file C# `.exe` (`TrayUi.cs`) + Windows 11 Acrylic/Mica Tray Panel (`Overview` + `Connect` + `?` GDI+ Motion Preview) + `Control \| Watch only \| Stop` + `WDA_EXCLUDEFROMCAPTURE` + macOS `ControlPath` & Symlink Hardening | `0 ms` warm `win_exec_ms` (`<1 ms` local TCP) | `1.11 ms` | `138.6 ms` (1440p) | 180.0 KB / `25.13 MB` idle Private (`31.6 MB` panel open), `0` Defender threats, `212/212` tests |
-| **Gen 9 (`v5.2.0`, Frontier/Local-SGR + `win_gui_launch` + Resilient SSH)** | **218.0 KB (`223,232` B) 8-file C# `.exe` + `--profile frontier` (`~994` tok, `-52.7%` vs `core`) + `--profile local-sgr` (`0/6 -> 2/3` `T4_chrome_form`, compact `e1..eN` lines `-66%`) + `win_gui_launch` (`CreateProcessW`) + SSH `ControlMaster` Auto-Recovery + MCP `notifications/cancelled` + Settings Overlay & `Ctrl+Alt+Backspace`** | **`0–5 ms`** warm `win_exec_ms` (`<1 ms` local TCP) | **`1.11 ms`** | **`41 ms`** (1280x720) / **`138.6 ms`** (1440p) | **218.0 KB / `37.3–38.6 MB` panel-open Private, `0.06–0.17%` idle CPU, `0` Defender threats, `223/223` tests** |
+| **Gen 9 (`v5.2.0`, Frontier/Local-SGR + `win_gui_launch` + Resilient SSH)** | **218.0 KB (`223,232` B) 8-file C# `.exe` + `--profile frontier` (`~1,006` tok, `-52.1%` vs `core`) + `--profile local-sgr` (`0/6 -> 2/3` `T4_chrome_form`, compact `e1..eN` lines `-66%`) + `win_gui_launch` (`CreateProcessW`) + SSH `ControlMaster` Auto-Recovery + MCP `notifications/cancelled` + Settings Overlay & `Ctrl+Alt+Backspace`** | **`0–5 ms`** warm `win_exec_ms` (`<1 ms` local TCP) | **`1.11 ms`** | **`41 ms`** (1280x720) / **`138.6 ms`** (1440p) | **218.0 KB / `37.3–38.6 MB` panel-open Private, `0.06–0.17%` idle CPU, `0` Defender threats, `223/223` tests** |
 
 ---
 

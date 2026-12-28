@@ -402,7 +402,7 @@ ANNOT_MUTATING = {
 }
 
 # Lean annotations for frontier / local-sgr (omit spec defaults where redundant)
-ANNOT_LEAN_READ_ONLY = {"readOnlyHint": True, "openWorldHint": False}
+ANNOT_LEAN_READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
 ANNOT_LEAN_LOCAL_OP = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 ANNOT_LEAN_SCROLL_OP = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
 ANNOT_LEAN_MUTATING = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}

@@ -17,7 +17,7 @@ body:
     id: version
     attributes:
       label: SkyDesk Version & Environment
-      placeholder: "e.g. v5.0.0, Windows 11 24H2, Python 3.12, Claude Code / Codex"
+      placeholder: "e.g. v5.2.0, Windows 11 24H2, Python 3.12, Claude Code / Codex"
     validations:
       required: true
   - type: textarea

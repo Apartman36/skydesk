@@ -7,8 +7,8 @@
 - **Claude Code:** `claude mcp add --scope user skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init --profile frontier`
 - **Codex:** `codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init --profile frontier`
 - **Local Windows / WSL (zero-SSH MCP):**
-  - Frontier cloud profile (7 tools, `~994` tok, `-52.7%` vs `core`): `uvx --from skydesk skydesk-mcp --local --auto-init --profile frontier`
-  - Local VLM SGR profile (7 tools, `~1,269` tok, `0/6 -> 2/3` on `T4_chrome_form`): `uvx --from skydesk skydesk-mcp --local --auto-init --profile local-sgr`
+  - Frontier cloud profile (7 tools, `~1,006` tok, `-52.1%` vs `core`): `uvx --from skydesk skydesk-mcp --local --auto-init --profile frontier`
+  - Local VLM SGR profile (7 tools, `~1,275` tok, `0/6 -> 2/3` on `T4_chrome_form`): `uvx --from skydesk skydesk-mcp --local --auto-init --profile local-sgr`
   - Realtime 6-tool profile (`~1,858` tok, `wait_ms=0`, sticky ROI): `uvx --from skydesk skydesk-mcp --local --auto-init --profile realtime --region 0,0,1280,720 --if-changed-from auto`
   - Antigravity CLI config path: `~/.gemini/config/mcp_config.json` (`%USERPROFILE%\.gemini\config\mcp_config.json` on Windows)
   - Manual CLI setup: `uvx skydesk init --local` and `uvx skydesk mcp-config --local --client claude_code`
@@ -27,8 +27,8 @@
 
 ## MCP Tools & 5 Profiles (15 Core Tools)
 
-- `--profile frontier` (7 tools, `3,976` chars / `~994` tok, `-52.7%` vs `core`): `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_launch`, `win_gui_status` (compact `e1..eN` lines, zero `outputSchema` bloat).
-- `--profile local-sgr` (7 tools, `5,076` chars / `~1,269` tok): `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_drag_scroll`, `win_gui_launch` (required 1st-field `reason`, shot-px default, compact `e1..eN` lines, fail-closed `non_editable_element`, silent `layout_hash`/`annotation_id`).
+- `--profile frontier` (7 tools, `4,024` chars / `~1,006` tok, `-52.1%` vs `core`): `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_launch`, `win_gui_status` (compact `e1..eN` lines, zero `outputSchema` bloat).
+- `--profile local-sgr` (7 tools, `5,100` chars / `~1,275` tok): `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_drag_scroll`, `win_gui_launch` (required 1st-field `reason`, shot-px default, compact `e1..eN` lines, fail-closed `non_editable_element`, silent `layout_hash`/`annotation_id`).
 - `--profile core` (7 tools, `8,400` chars / `~2,100` tok): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`.
 - `--profile realtime` (6 tools, `7,433` chars / `~1,858` tok): `win_gui_shot`, `win_gui_focus`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_batch` (`wait_ms=0`, sticky `--region`, `--if-changed-from auto`, `diff_bbox=true`).
 - `--profile full` (default, 15 tools, `17,697` chars / `~4,424` tok):
