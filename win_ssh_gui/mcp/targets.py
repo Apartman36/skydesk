@@ -202,6 +202,7 @@ def _build_single_target_entry(
     base_dir: Path = None,
     allow_v1_fallback_default=None,
     auto_init_default=None,
+    tray_default=None,
 ) -> dict:
     if not isinstance(raw_entry, dict):
         raise ValueError(f"Target {name!r} must be a JSON object")
@@ -243,7 +244,12 @@ def _build_single_target_entry(
     else:
         allow_v1 = False
 
-    tray_val = _parse_target_bool(merged["tray"], f"target {name!r}.tray") if "tray" in merged else None
+    if "tray" in merged:
+        tray_val = _parse_target_bool(merged["tray"], f"target {name!r}.tray")
+    elif tray_default is not None:
+        tray_val = bool(tray_default)
+    else:
+        tray_val = None
 
     host_raw = merged.get("host", "")
     user_raw = merged.get("user", "")
@@ -390,6 +396,7 @@ def _parse_targets_data(
     base_dir: Path = None,
     allow_v1_fallback_default=None,
     auto_init_default=None,
+    tray_default=None,
 ) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("Targets config must be a JSON object")
@@ -423,6 +430,7 @@ def _parse_targets_data(
             base_dir=base_dir,
             allow_v1_fallback_default=allow_v1_fallback_default,
             auto_init_default=auto_init_default,
+            tray_default=tray_default,
         )
         order.append(safe_name)
 
@@ -441,7 +449,14 @@ def _parse_targets_data(
     }
 
 
-def _load_targets_file(raw_path: str, cli, *, allow_v1_fallback_default=None, auto_init_default=None) -> dict:
+def _load_targets_file(
+    raw_path: str,
+    cli,
+    *,
+    allow_v1_fallback_default=None,
+    auto_init_default=None,
+    tray_default=None,
+) -> dict:
     parsed, base_dir = _read_safe_json_file(raw_path, "targets config")
     state = _parse_targets_data(
         parsed,
@@ -449,6 +464,7 @@ def _load_targets_file(raw_path: str, cli, *, allow_v1_fallback_default=None, au
         base_dir=base_dir,
         allow_v1_fallback_default=allow_v1_fallback_default,
         auto_init_default=auto_init_default,
+        tray_default=tray_default,
     )
     state["path"] = str(raw_path)
     return state

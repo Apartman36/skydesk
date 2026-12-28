@@ -78,11 +78,14 @@ namespace WinSshGui
             clearedSeq = Interlocked.Read(ref _clearedSeq);
             int cap = Math.Min(maxItems, RING_SIZE - 14);
             long minSeq = Math.Max(clearedSeq, latestSeq - cap);
+            bool sawUnpublished = false;
             for (long s = latestSeq; s > minSeq && dst.Count < maxItems; s--)
             {
                 ActionLogEntry e = Interlocked.CompareExchange(ref _slots[(int)(s & RING_MASK)], null, null);
                 if (e != null && e.Seq == s) dst.Add(e);
+                else sawUnpublished = true;
             }
+            if (sawUnpublished) latestSeq = -1L;
         }
 
         public static string FormatEntries(List<ActionLogEntry> entries)
@@ -122,10 +125,12 @@ namespace WinSshGui
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011u;
         public const int ACTIVE_HOLD_MS = 1500;
 
+        private const long HWND_STOPPED = -1L;
         private static volatile bool _enabled = false;
         private static volatile bool _stopRequested = false;
         private static volatile bool _allowCapture = false;
         private static long _trayMsgHwndRaw = 0L;
+        private static long _panelHwndRaw = 0L;
         private static int _inFlightOps = 0;
         private static long _lastActionTicks = 0L;
         private static int _notifiedActive = 0;
@@ -136,9 +141,22 @@ namespace WinSshGui
         public static int InFlightOps { get { return Interlocked.CompareExchange(ref _inFlightOps, 0, 0); } }
         public static long LastActionTicks { get { return Interlocked.Read(ref _lastActionTicks); } }
 
-        internal static void SetMessageHwnd(IntPtr hwnd)
+        internal static bool TryPublishMessageHwnd(IntPtr hwnd)
         {
-            Interlocked.Exchange(ref _trayMsgHwndRaw, hwnd.ToInt64());
+            long h = hwnd.ToInt64();
+            if (h == 0L || h == HWND_STOPPED) return false;
+            return Interlocked.CompareExchange(ref _trayMsgHwndRaw, h, 0L) == 0L;
+        }
+
+        internal static void ClearMessageHwnd(IntPtr hwnd)
+        {
+            long h = hwnd.ToInt64();
+            if (h != 0L && h != HWND_STOPPED) Interlocked.CompareExchange(ref _trayMsgHwndRaw, 0L, h);
+        }
+
+        internal static void SetPanelHwnd(IntPtr hwnd)
+        {
+            Interlocked.Exchange(ref _panelHwndRaw, hwnd.ToInt64());
         }
 
         internal static void ResetActiveNotifyFlag()
@@ -202,6 +220,8 @@ namespace WinSshGui
             if (!CanHostTrayUi()) return;
             _allowCapture = allowCapture;
             _stopRequested = false;
+            Interlocked.Exchange(ref _trayMsgHwndRaw, 0L);
+            Interlocked.Exchange(ref _panelHwndRaw, 0L);
             Thread t = new Thread(delegate() { RunTrayThread(port); });
             t.Name = "SkyDesk-TrayUI";
             t.IsBackground = true;
@@ -221,13 +241,27 @@ namespace WinSshGui
                     if (Win32.FindWindow("Shell_TrayWnd", null) != IntPtr.Zero) { hasTray = true; break; }
                     Thread.Sleep(500);
                 }
-                if (!hasTray || _stopRequested) return;
+                if (!hasTray || _stopRequested || Interlocked.Read(ref _trayMsgHwndRaw) == HWND_STOPPED) return;
 
-                _enabled = true;
                 Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
+                try { Application.SetCompatibleTextRenderingDefault(false); }
+                catch (InvalidOperationException) { }
+
                 using (TrayContext ctx = new TrayContext(port, _allowCapture))
                 {
+                    if (!ctx.TryActivate())
+                    {
+                        ctx.ShutdownOnUiThread();
+                        return;
+                    }
+                    _enabled = true;
+                    if (_stopRequested || Interlocked.Read(ref _trayMsgHwndRaw) == HWND_STOPPED)
+                    {
+                        _enabled = false;
+                        ctx.ShutdownOnUiThread();
+                        return;
+                    }
+                    ctx.SyncVisualState();
                     Application.Run(ctx);
                 }
             }
@@ -235,7 +269,7 @@ namespace WinSshGui
             finally
             {
                 _enabled = false;
-                SetMessageHwnd(IntPtr.Zero);
+                Interlocked.Exchange(ref _panelHwndRaw, 0L);
             }
         }
 
@@ -243,9 +277,16 @@ namespace WinSshGui
         {
             _stopRequested = true;
             _enabled = false;
-            IntPtr hwnd = new IntPtr(Interlocked.Read(ref _trayMsgHwndRaw));
-            if (hwnd != IntPtr.Zero)
+            long prevPanel = Interlocked.Read(ref _panelHwndRaw);
+            if (prevPanel != 0L)
             {
+                try { Win32.PostMessage(new IntPtr(prevPanel), WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero); }
+                catch (Exception) { }
+            }
+            long prev = Interlocked.Exchange(ref _trayMsgHwndRaw, HWND_STOPPED);
+            if (prev != 0L && prev != HWND_STOPPED)
+            {
+                IntPtr hwnd = new IntPtr(prev);
                 try
                 {
                     Win32.PostMessage(hwnd, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
@@ -309,10 +350,10 @@ namespace WinSshGui
 
         private static void PostStateMsg()
         {
-            IntPtr hwnd = new IntPtr(Interlocked.Read(ref _trayMsgHwndRaw));
-            if (hwnd != IntPtr.Zero)
+            long raw = Interlocked.Read(ref _trayMsgHwndRaw);
+            if (raw != 0L && raw != HWND_STOPPED)
             {
-                try { Win32.PostMessage(hwnd, WM_TRAY_STATE, IntPtr.Zero, IntPtr.Zero); }
+                try { Win32.PostMessage(new IntPtr(raw), WM_TRAY_STATE, IntPtr.Zero, IntPtr.Zero); }
                 catch (Exception) { }
             }
         }
@@ -727,84 +768,103 @@ namespace WinSshGui
             _port = port;
             _allowCapture = allowCapture;
 
-            _msgWin = new TrayMessageWindow(this, port);
-            TrayUi.SetMessageHwnd(_msgWin.Handle);
-
-            int iconPx = Win32.GetSystemMetrics(49 /* SM_CXSMICON */);
-            if (iconPx < 16 || iconPx > 48) iconPx = 16;
-            for (int s = 0; s < 4; s++) _stateIcons[s] = TrayIconRenderer.RenderStateIcon(s, iconPx);
-            _windowIcon = TrayIconRenderer.RenderStateIcon(TrayUi.STATE_IDLE, 32);
-
-            _menu = new ContextMenuStrip();
-            _menu.Renderer = new DarkMenuRenderer();
-            _menu.ShowImageMargin = true;
-            _menu.BackColor = Color.FromArgb(30, 41, 59);
-            _menu.ForeColor = Color.FromArgb(248, 250, 252);
-
-            ToolStripMenuItem miOpen = new ToolStripMenuItem("Open Control Panel");
-            _boldMenuFont = new Font(miOpen.Font, FontStyle.Bold);
-            miOpen.Font = _boldMenuFont;
-            miOpen.Click += delegate(object sender, EventArgs e) { ShowPanel(); };
-
-            _miPause = new ToolStripMenuItem("Pause Agent");
-            _miPause.Click += delegate(object sender, EventArgs e)
+            try
             {
-                Program.SetUiPaused(!Program.IsUiPaused, false);
-                SyncVisualState();
-                if (_panel != null && !_panel.IsDisposed) _panel.RefreshImmediate();
-            };
+                _msgWin = new TrayMessageWindow(this, port);
 
-            _miReadOnly = new ToolStripMenuItem("Read-Only Mode");
-            _miReadOnly.Click += delegate(object sender, EventArgs e)
-            {
-                Program.SetUiReadOnly(!Program.IsUiReadOnly);
-                SyncVisualState();
-                if (_panel != null && !_panel.IsDisposed) _panel.RefreshImmediate();
-            };
+                int iconPx = Win32.GetSystemMetrics(49 /* SM_CXSMICON */);
+                if (iconPx < 16 || iconPx > 48) iconPx = 16;
+                for (int s = 0; s < 4; s++) _stateIcons[s] = TrayIconRenderer.RenderStateIcon(s, iconPx);
+                _windowIcon = TrayIconRenderer.RenderStateIcon(TrayUi.STATE_IDLE, 32);
 
-            ToolStripMenuItem miCopy = new ToolStripMenuItem("Copy MCP Config");
-            for (int i = 0; i < McpConfigBuilder.ClientKeys.Length; i++)
-            {
-                string cKey = McpConfigBuilder.ClientKeys[i];
-                ToolStripMenuItem sub = new ToolStripMenuItem(McpConfigBuilder.ClientLabels[i]);
-                sub.Click += delegate(object sender, EventArgs e)
+                _menu = new ContextMenuStrip();
+                _menu.Renderer = new DarkMenuRenderer();
+                _menu.ShowImageMargin = true;
+                _menu.BackColor = Color.FromArgb(30, 41, 59);
+                _menu.ForeColor = Color.FromArgb(248, 250, 252);
+
+                ToolStripMenuItem miOpen = new ToolStripMenuItem("Open Control Panel");
+                _boldMenuFont = new Font(miOpen.Font, FontStyle.Bold);
+                miOpen.Font = _boldMenuFont;
+                miOpen.Click += delegate(object sender, EventArgs e) { ShowPanel(); };
+
+                _miPause = new ToolStripMenuItem("Pause Agent");
+                _miPause.Click += delegate(object sender, EventArgs e)
                 {
-                    string snip = McpConfigBuilder.BuildSnippet(cKey, _selectedProfile, _port);
-                    TrayUi.CopyToClipboardSafe(snip);
+                    Program.SetUiPaused(!Program.IsUiPaused, false);
+                    SyncVisualState();
+                    if (_panel != null && !_panel.IsDisposed) _panel.RefreshImmediate();
                 };
-                miCopy.DropDownItems.Add(sub);
+
+                _miReadOnly = new ToolStripMenuItem("Read-Only Mode");
+                _miReadOnly.Click += delegate(object sender, EventArgs e)
+                {
+                    Program.SetUiReadOnly(!Program.IsUiReadOnly);
+                    SyncVisualState();
+                    if (_panel != null && !_panel.IsDisposed) _panel.RefreshImmediate();
+                };
+
+                ToolStripMenuItem miCopy = new ToolStripMenuItem("Copy MCP Config");
+                for (int i = 0; i < McpConfigBuilder.ClientKeys.Length; i++)
+                {
+                    string cKey = McpConfigBuilder.ClientKeys[i];
+                    ToolStripMenuItem sub = new ToolStripMenuItem(McpConfigBuilder.ClientLabels[i]);
+                    sub.Click += delegate(object sender, EventArgs e)
+                    {
+                        string snip = McpConfigBuilder.BuildSnippet(cKey, _selectedProfile, _port);
+                        TrayUi.CopyToClipboardSafe(snip);
+                    };
+                    miCopy.DropDownItems.Add(sub);
+                }
+
+                _miStatus = new ToolStripMenuItem("127.0.0.1:" + _port + " | Listening");
+                _miStatus.Enabled = false;
+
+                ToolStripMenuItem miQuit = new ToolStripMenuItem("Quit Server");
+                miQuit.Click += delegate(object sender, EventArgs e) { RequestQuit(); };
+
+                _menu.Items.Add(miOpen);
+                _menu.Items.Add(new ToolStripSeparator());
+                _menu.Items.Add(_miPause);
+                _menu.Items.Add(_miReadOnly);
+                _menu.Items.Add(miCopy);
+                _menu.Items.Add(new ToolStripSeparator());
+                _menu.Items.Add(_miStatus);
+                _menu.Items.Add(miQuit);
+                _menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e) { SyncMenuLabels(); };
+
+                _notifyIcon = new NotifyIcon();
+                _notifyIcon.ContextMenuStrip = _menu;
+                _notifyIcon.MouseClick += delegate(object sender, MouseEventArgs e)
+                {
+                    if (e.Button == MouseButtons.Left) TogglePanel();
+                };
+                _notifyIcon.DoubleClick += delegate(object sender, EventArgs e) { ShowPanel(); };
+
+                _idleRevertTimer = new System.Windows.Forms.Timer();
+                _idleRevertTimer.Interval = TrayUi.ACTIVE_HOLD_MS;
+                _idleRevertTimer.Tick += delegate(object sender, EventArgs e) { OnIdleRevertTick(); };
             }
-
-            _miStatus = new ToolStripMenuItem("127.0.0.1:" + _port + " | Listening");
-            _miStatus.Enabled = false;
-
-            ToolStripMenuItem miQuit = new ToolStripMenuItem("Quit Server");
-            miQuit.Click += delegate(object sender, EventArgs e) { RequestQuit(); };
-
-            _menu.Items.Add(miOpen);
-            _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(_miPause);
-            _menu.Items.Add(_miReadOnly);
-            _menu.Items.Add(miCopy);
-            _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(_miStatus);
-            _menu.Items.Add(miQuit);
-            _menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e) { SyncMenuLabels(); };
-
-            _notifyIcon = new NotifyIcon();
-            _notifyIcon.ContextMenuStrip = _menu;
-            _notifyIcon.MouseClick += delegate(object sender, MouseEventArgs e)
+            catch
             {
-                if (e.Button == MouseButtons.Left) TogglePanel();
-            };
-            _notifyIcon.DoubleClick += delegate(object sender, EventArgs e) { ShowPanel(); };
+                ShutdownOnUiThread();
+                throw;
+            }
+        }
 
-            _idleRevertTimer = new System.Windows.Forms.Timer();
-            _idleRevertTimer.Interval = TrayUi.ACTIVE_HOLD_MS;
-            _idleRevertTimer.Tick += delegate(object sender, EventArgs e) { OnIdleRevertTick(); };
-
+        public bool TryActivate()
+        {
+            if (_shutDown || _msgWin == null || _msgWin.Handle == IntPtr.Zero) return false;
+            if (!TrayUi.TryPublishMessageHwnd(_msgWin.Handle)) return false;
             SyncVisualState();
             _notifyIcon.Visible = true;
+            return true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) ShutdownOnUiThread();
+            base.Dispose(disposing);
         }
 
         private string GetStateLabel(int st)
@@ -885,8 +945,9 @@ namespace WinSshGui
                 _panel = new ControlPanelForm(this, _port, _allowCapture, _windowIcon);
                 _panel.FormClosed += delegate(object sender, FormClosedEventArgs e)
                 {
-                    ControlPanelForm closed = _panel;
-                    _panel = null;
+                    ControlPanelForm closed = sender as ControlPanelForm;
+                    if (object.ReferenceEquals(_panel, closed)) _panel = null;
+                    TrayUi.SetPanelHwnd(IntPtr.Zero);
                     if (closed != null && !closed.IsDisposed) closed.Dispose();
                 };
                 _panel.Show();
@@ -903,36 +964,64 @@ namespace WinSshGui
         public void RequestQuit()
         {
             Program.RequestShutdownFromUi();
-            ShutdownOnUiThread();
+            if (_msgWin != null && _msgWin.Handle != IntPtr.Zero)
+            {
+                Win32.PostMessage(_msgWin.Handle, TrayUi.WM_TRAY_QUIT, IntPtr.Zero, IntPtr.Zero);
+            }
+            else
+            {
+                ShutdownOnUiThread();
+            }
         }
 
         public void ShutdownOnUiThread()
         {
             if (_shutDown) return;
             _shutDown = true;
-            TrayUi.SetMessageHwnd(IntPtr.Zero);
+            if (_msgWin != null && _msgWin.Handle != IntPtr.Zero)
+                TrayUi.ClearMessageHwnd(_msgWin.Handle);
+            TrayUi.SetPanelHwnd(IntPtr.Zero);
 
-            try { _idleRevertTimer.Stop(); _idleRevertTimer.Dispose(); } catch (Exception) { }
-            if (_panel != null)
+            if (_idleRevertTimer != null)
             {
-                try { if (!_panel.IsDisposed) { _panel.Close(); _panel.Dispose(); } } catch (Exception) { }
-                _panel = null;
+                try { _idleRevertTimer.Stop(); _idleRevertTimer.Dispose(); } catch (Exception) { }
             }
-            try { _menu.Close(); _menu.Dispose(); } catch (Exception) { }
-            try { if (_boldMenuFont != null) _boldMenuFont.Dispose(); } catch (Exception) { }
-            try
+            ControlPanelForm p = _panel;
+            _panel = null;
+            if (p != null)
             {
-                _notifyIcon.Visible = false;
-                _notifyIcon.Icon = null;
-                _notifyIcon.Dispose();
+                try { if (!p.IsDisposed) p.Close(); if (!p.IsDisposed) p.Dispose(); } catch (Exception) { }
             }
-            catch (Exception) { }
+            if (_menu != null)
+            {
+                try { _menu.Close(); _menu.Dispose(); } catch (Exception) { }
+            }
+            if (_boldMenuFont != null)
+            {
+                try { _boldMenuFont.Dispose(); } catch (Exception) { }
+            }
+            if (_notifyIcon != null)
+            {
+                try
+                {
+                    _notifyIcon.Visible = false;
+                    _notifyIcon.Icon = null;
+                    _notifyIcon.Dispose();
+                }
+                catch (Exception) { }
+            }
             for (int i = 0; i < _stateIcons.Length; i++)
             {
                 if (_stateIcons[i] != null) { try { _stateIcons[i].Dispose(); } catch (Exception) { } _stateIcons[i] = null; }
             }
-            try { _windowIcon.Dispose(); } catch (Exception) { }
-            try { _msgWin.DestroyHandle(); } catch (Exception) { }
+            if (_windowIcon != null)
+            {
+                try { _windowIcon.Dispose(); } catch (Exception) { }
+            }
+            if (_msgWin != null && _msgWin.Handle != IntPtr.Zero)
+            {
+                try { _msgWin.DestroyHandle(); } catch (Exception) { }
+            }
             ExitThread();
             Application.ExitThread();
         }
@@ -956,6 +1045,7 @@ namespace WinSshGui
         private readonly int _port;
         private readonly bool _allowCapture;
         private float _scale = 1.0f;
+        private bool _suppressDpiReposition = false;
 
         private Font _fTitle;
         private Font _fSection;
@@ -1174,9 +1264,32 @@ namespace WinSshGui
             return 96u;
         }
 
+        private static uint GetTargetMonitorDpiSafe(IntPtr hwnd, out IntPtr targetMonitor)
+        {
+            targetMonitor = IntPtr.Zero;
+            try
+            {
+                Win32.EnsureThreadDpiAware();
+                Win32.POINT pt;
+                if (Win32.GetCursorPos(out pt))
+                {
+                    targetMonitor = Win32.MonitorFromPoint(pt, 2u /* MONITOR_DEFAULTTONEAREST */);
+                    if (targetMonitor != IntPtr.Zero)
+                    {
+                        uint dx, dy;
+                        if (Win32.GetDpiForMonitor(targetMonitor, 0, out dx, out dy) == 0 && dx >= 72u && dx <= 480u)
+                            return dx;
+                    }
+                }
+            }
+            catch (Exception) { }
+            return GetWindowDpiSafe(hwnd);
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            TrayUi.SetPanelHwnd(Handle);
             try
             {
                 int dark = 1;
@@ -1193,12 +1306,21 @@ namespace WinSshGui
                 catch (Exception) { }
             }
 
-            uint dpi = GetWindowDpiSafe(Handle);
+            IntPtr targetMon;
+            uint dpi = GetTargetMonitorDpiSafe(Handle, out targetMon);
             ApplyDpiLayout(dpi / 96.0f);
-            PositionNearTray();
+            _suppressDpiReposition = true;
+            try { PositionNearTray(targetMon); }
+            finally { _suppressDpiReposition = false; }
             SyncMcpButtons();
             RefreshImmediate();
             _refreshTimer.Start();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            TrayUi.SetPanelHwnd(IntPtr.Zero);
+            base.OnHandleDestroyed(e);
         }
 
         protected override void WndProc(ref Message m)
@@ -1208,8 +1330,11 @@ namespace WinSshGui
                 int newDpi = m.WParam.ToInt32() & 0xFFFF;
                 if (newDpi >= 72 && newDpi <= 480)
                 {
+                    float newScale = newDpi / 96.0f;
+                    if (_suppressDpiReposition && Math.Abs(newScale - _scale) < 0.01f)
+                        return;
                     Win32.RECT r = (Win32.RECT)Marshal.PtrToStructure(m.LParam, typeof(Win32.RECT));
-                    ApplyDpiLayout(newDpi / 96.0f);
+                    ApplyDpiLayout(newScale);
                     Win32.SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, Width, Height, 0x0014u /* SWP_NOZORDER | SWP_NOACTIVATE */);
                 }
                 return;
@@ -1232,85 +1357,105 @@ namespace WinSshGui
         private void ApplyDpiLayout(float scale)
         {
             _scale = scale < 0.75f ? 0.75f : (scale > 3.5f ? 3.5f : scale);
+            Font oldTitle = _fTitle;
+            Font oldSection = _fSection;
+            Font oldBold = _fBold;
+            Font oldReg = _fReg;
+            Font oldSmall = _fSmall;
+            Font oldMono = _fMono;
+
             SuspendLayout();
-            DisposeFonts();
-
-            _fTitle = new Font("Segoe UI", Math.Max(11f, 15.0f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
-            _fSection = new Font("Segoe UI", Math.Max(10f, 12.5f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
-            _fBold = new Font("Segoe UI", Math.Max(9.5f, 11.5f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
-            _fReg = new Font("Segoe UI", Math.Max(9.5f, 11.5f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
-            _fSmall = new Font("Segoe UI", Math.Max(9f, 10.5f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
-            _fMono = new Font("Consolas", Math.Max(9f, 11.0f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
-
-            ClientSize = new Size(S(440), S(540));
-
-            // 1. Status Card (y=12..106)
-            _cardStatus.Bounds = new Rectangle(S(14), S(12), S(412), S(94));
-            _lblTitle.Font = _fTitle;
-            _lblTitle.Bounds = new Rectangle(S(12), S(10), S(240), S(24));
-            _lblBadge.Font = _fBold;
-            _lblBadge.Bounds = new Rectangle(S(294), S(10), S(106), S(24));
-            _lblMetrics.Font = _fMono;
-            _lblMetrics.Bounds = new Rectangle(S(12), S(42), S(388), S(20));
-            _lblContext.Font = _fSmall;
-            _lblContext.Bounds = new Rectangle(S(12), S(66), S(388), S(18));
-
-            // 2. Safety Controls (y=116..160)
-            _btnPause.Font = _fSection;
-            _btnPause.Bounds = new Rectangle(S(14), S(116), S(264), S(44));
-            _btnReadOnly.Font = _fBold;
-            _btnReadOnly.Bounds = new Rectangle(S(288), S(116), S(138), S(44));
-
-            // 3. MCP Config Card (y=170..306)
-            _cardMcp.Bounds = new Rectangle(S(14), S(170), S(412), S(136));
-            _lblMcpHdr.Font = _fSection;
-            _lblMcpHdr.Bounds = new Rectangle(S(12), S(10), S(196), S(22));
-            int[] profX = new int[] { 216, 278, 352 };
-            int[] profW = new int[] { 56, 68, 48 };
-            for (int i = 0; i < 3; i++)
+            try
             {
-                _btnProfiles[i].Font = _fSmall;
-                _btnProfiles[i].Bounds = new Rectangle(S(profX[i]), S(9), S(profW[i]), S(24));
+                _fTitle = new Font("Segoe UI", Math.Max(11f, 15.0f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
+                _fSection = new Font("Segoe UI", Math.Max(10f, 12.5f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
+                _fBold = new Font("Segoe UI", Math.Max(9.5f, 11.5f * _scale), FontStyle.Bold, GraphicsUnit.Pixel);
+                _fReg = new Font("Segoe UI", Math.Max(9.5f, 11.5f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
+                _fSmall = new Font("Segoe UI", Math.Max(9f, 10.5f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
+                _fMono = new Font("Consolas", Math.Max(9f, 11.0f * _scale), FontStyle.Regular, GraphicsUnit.Pixel);
+
+                ClientSize = new Size(S(440), S(540));
+
+                // 1. Status Card (y=12..106)
+                _cardStatus.Bounds = new Rectangle(S(14), S(12), S(412), S(94));
+                _lblTitle.Font = _fTitle;
+                _lblTitle.Bounds = new Rectangle(S(12), S(10), S(240), S(24));
+                _lblBadge.Font = _fBold;
+                _lblBadge.Bounds = new Rectangle(S(294), S(10), S(106), S(24));
+                _lblMetrics.Font = _fMono;
+                _lblMetrics.Bounds = new Rectangle(S(12), S(42), S(388), S(20));
+                _lblContext.Font = _fSmall;
+                _lblContext.Bounds = new Rectangle(S(12), S(66), S(388), S(18));
+
+                // 2. Safety Controls (y=116..160)
+                _btnPause.Font = _fSection;
+                _btnPause.Bounds = new Rectangle(S(14), S(116), S(264), S(44));
+                _btnReadOnly.Font = _fBold;
+                _btnReadOnly.Bounds = new Rectangle(S(288), S(116), S(138), S(44));
+
+                // 3. MCP Config Card (y=170..306)
+                _cardMcp.Bounds = new Rectangle(S(14), S(170), S(412), S(136));
+                _lblMcpHdr.Font = _fSection;
+                _lblMcpHdr.Bounds = new Rectangle(S(12), S(10), S(196), S(22));
+                int[] profX = new int[] { 216, 278, 352 };
+                int[] profW = new int[] { 56, 68, 48 };
+                for (int i = 0; i < 3; i++)
+                {
+                    _btnProfiles[i].Font = _fSmall;
+                    _btnProfiles[i].Bounds = new Rectangle(S(profX[i]), S(9), S(profW[i]), S(24));
+                }
+                for (int i = 0; i < 6; i++)
+                {
+                    int col = i % 3;
+                    int row = i / 3;
+                    _btnClients[i].Font = _fReg;
+                    _btnClients[i].Bounds = new Rectangle(S(12 + col * 132), S(42 + row * 31), S(124), S(26));
+                }
+                _lblMcpHint.Font = _fSmall;
+                _lblMcpHint.Bounds = new Rectangle(S(12), S(108), S(284), S(20));
+                _btnCopyMcp.Font = _fBold;
+                _btnCopyMcp.Bounds = new Rectangle(S(302), S(104), S(98), S(24));
+
+                // 4. Live Activity Card (y=316..498)
+                _cardFeed.Bounds = new Rectangle(S(14), S(316), S(412), S(182));
+                _lblFeedHdr.Font = _fSection;
+                _lblFeedHdr.Bounds = new Rectangle(S(12), S(9), S(210), S(22));
+                _btnCopyLog.Font = _fSmall;
+                _btnCopyLog.Bounds = new Rectangle(S(264), S(7), S(76), S(24));
+                _btnClearLog.Font = _fSmall;
+                _btnClearLog.Bounds = new Rectangle(S(346), S(7), S(54), S(24));
+                _feedBox.Font = _fMono;
+                _feedBox.SetScale(_scale);
+                _feedBox.Bounds = new Rectangle(S(10), S(37), S(392), S(135));
+
+                // 5. Footer (y=506..532)
+                _lblFooter.Font = _fSmall;
+                _lblFooter.Bounds = new Rectangle(S(14), S(510), S(300), S(18));
+                _btnQuit.Font = _fSmall;
+                _btnQuit.Bounds = new Rectangle(S(326), S(506), S(100), S(26));
             }
-            for (int i = 0; i < 6; i++)
+            finally
             {
-                int col = i % 3;
-                int row = i / 3;
-                _btnClients[i].Font = _fReg;
-                _btnClients[i].Bounds = new Rectangle(S(12 + col * 132), S(42 + row * 31), S(124), S(26));
+                ResumeLayout(true);
+                if (oldTitle != null && !object.ReferenceEquals(oldTitle, _fTitle)) oldTitle.Dispose();
+                if (oldSection != null && !object.ReferenceEquals(oldSection, _fSection)) oldSection.Dispose();
+                if (oldBold != null && !object.ReferenceEquals(oldBold, _fBold)) oldBold.Dispose();
+                if (oldReg != null && !object.ReferenceEquals(oldReg, _fReg)) oldReg.Dispose();
+                if (oldSmall != null && !object.ReferenceEquals(oldSmall, _fSmall)) oldSmall.Dispose();
+                if (oldMono != null && !object.ReferenceEquals(oldMono, _fMono)) oldMono.Dispose();
             }
-            _lblMcpHint.Font = _fSmall;
-            _lblMcpHint.Bounds = new Rectangle(S(12), S(108), S(284), S(20));
-            _btnCopyMcp.Font = _fBold;
-            _btnCopyMcp.Bounds = new Rectangle(S(302), S(104), S(98), S(24));
-
-            // 4. Live Activity Card (y=316..498)
-            _cardFeed.Bounds = new Rectangle(S(14), S(316), S(412), S(182));
-            _lblFeedHdr.Font = _fSection;
-            _lblFeedHdr.Bounds = new Rectangle(S(12), S(9), S(210), S(22));
-            _btnCopyLog.Font = _fSmall;
-            _btnCopyLog.Bounds = new Rectangle(S(264), S(7), S(76), S(24));
-            _btnClearLog.Font = _fSmall;
-            _btnClearLog.Bounds = new Rectangle(S(346), S(7), S(54), S(24));
-            _feedBox.Font = _fMono;
-            _feedBox.SetScale(_scale);
-            _feedBox.Bounds = new Rectangle(S(10), S(37), S(392), S(135));
-
-            // 5. Footer (y=506..532)
-            _lblFooter.Font = _fSmall;
-            _lblFooter.Bounds = new Rectangle(S(14), S(510), S(300), S(18));
-            _btnQuit.Font = _fSmall;
-            _btnQuit.Bounds = new Rectangle(S(326), S(506), S(100), S(26));
-
-            ResumeLayout(true);
         }
 
-        private void PositionNearTray()
+        private void PositionNearTray(IntPtr targetMon)
         {
             Win32.EnsureThreadDpiAware();
-            Win32.POINT pt;
-            if (!Win32.GetCursorPos(out pt)) { pt.X = 0; pt.Y = 0; }
-            IntPtr hm = Win32.MonitorFromPoint(pt, 2u /* MONITOR_DEFAULTTONEAREST */);
+            IntPtr hm = targetMon;
+            if (hm == IntPtr.Zero)
+            {
+                Win32.POINT pt;
+                if (!Win32.GetCursorPos(out pt)) { pt.X = 0; pt.Y = 0; }
+                hm = Win32.MonitorFromPoint(pt, 2u /* MONITOR_DEFAULTTONEAREST */);
+            }
             if (hm == IntPtr.Zero) return;
             Win32.MONITORINFOEX mi = new Win32.MONITORINFOEX();
             mi.cbSize = (uint)Marshal.SizeOf(typeof(Win32.MONITORINFOEX));
@@ -1476,7 +1621,8 @@ namespace WinSshGui
                 else
                     ctxSuffix = "Desktop";
             }
-            _lblContext.Text = "Non-Elevated (UIPI-safe) | " + ctxSuffix;
+            string elevLabel = (Win32.SelfRid >= 0x3000) ? "Elevated (Admin)" : "Non-Elevated (UIPI-safe)";
+            _lblContext.Text = elevLabel + " | " + ctxSuffix;
         }
 
         private void RefreshFeed(bool force)
@@ -1507,9 +1653,12 @@ namespace WinSshGui
             if (disposing)
             {
                 try { _refreshTimer.Stop(); _refreshTimer.Dispose(); } catch (Exception) { }
-                DisposeFonts();
             }
             base.Dispose(disposing);
+            if (disposing)
+            {
+                DisposeFonts();
+            }
         }
     }
 }

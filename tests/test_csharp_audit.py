@@ -1249,6 +1249,48 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("win_ssh_gui/data/windows/TrayUi.cs", ci_src)
         self.assertIn("165000", ci_src)
 
+        # 9. Wave 3 audit hardening invariants (P0-1, P1-1..P1-5, P2-1..P2-6)
+        uia_src = self.cs_files["UiaTree.cs"]
+        # P0-1: click_uia pattern path checks IsUiReadOnly inside _inputLock; coord fallback re-checks _uiPaused/_uiReadOnly; MouseClick/MouseScroll check kill-switch
+        self.assertIn("Program.IsUiReadOnly", uia_src)
+        self.assertIn('abortCode = "read_only_mode"', uia_src)
+        self.assertIn('else if (patEx.PatAbortCode == "read_only_mode") resp["read_only"] = true;', prog_src)
+        click_uia_lock_idx = prog_src.find("Monitor.Enter(_inputLock, ref lockTaken);")
+        self.assertGreater(click_uia_lock_idx, 0)
+        click_uia_post_lock = prog_src[click_uia_lock_idx:click_uia_lock_idx + 1200]
+        self.assertIn("if (_uiPaused)", click_uia_post_lock)
+        self.assertIn("if (_uiReadOnly)", click_uia_post_lock)
+        self.assertIn("SleepInterruptible(55);", input_src)
+        self.assertIn("Program.IsPausedByHwKill", input_src)
+
+        # P1-1: preserve_user_focus guarded by !_uiPaused && !_uiReadOnly at entry and inside finally lock
+        self.assertIn('GetBool(req, "preserve_user_focus") && !_uiPaused && !_uiReadOnly', prog_src)
+        finally_idx = prog_src.find("if (preserveFocus && savedUserFg != IntPtr.Zero && !_uiPaused && !_uiReadOnly")
+        self.assertGreater(finally_idx, 0)
+        self.assertIn("if (!_uiPaused && !_uiReadOnly)", prog_src[finally_idx:finally_idx + 700])
+
+        # P1-2, P1-3, P1-4, P1-5, P2-1..P2-6 in TrayUi.cs
+        for tok in (
+            "HWND_STOPPED = -1L",
+            "Interlocked.Exchange(ref _trayMsgHwndRaw, HWND_STOPPED)",
+            "Interlocked.CompareExchange(ref _trayMsgHwndRaw, h, 0L)",
+            "protected override void Dispose(bool disposing)",
+            "ControlPanelForm p = _panel;",
+            "Win32.PostMessage(_msgWin.Handle, TrayUi.WM_TRAY_QUIT",
+            "catch (InvalidOperationException)",
+            "sawUnpublished",
+            "_panelHwndRaw",
+            "GetTargetMonitorDpiSafe(",
+            "Win32.SelfRid >= 0x3000",
+        ):
+            with self.subTest(audit_fix=tok):
+                self.assertIn(tok, tray_src)
+        # P1-5: ControlPanelForm.Dispose must call base.Dispose(disposing) BEFORE DisposeFonts()
+        cf_idx = tray_src.find("internal sealed class ControlPanelForm")
+        cf_disp_idx = tray_src.find("protected override void Dispose(bool disposing)", cf_idx)
+        cf_disp = tray_src[cf_disp_idx:cf_disp_idx + 400]
+        self.assertTrue(0 < cf_disp.find("base.Dispose(disposing);") < cf_disp.find("DisposeFonts();"))
+
 
 if __name__ == "__main__":
     unittest.main()

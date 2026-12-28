@@ -509,6 +509,11 @@ namespace WinSshGui
                         {
                             try { Win32.CheckHardwareKillSwitch(); }
                             catch (AgentException aex) { abortCode = aex.ErrorCode; abortMsg = aex.Message; }
+                            if (abortCode == null && Program.IsUiReadOnly)
+                            {
+                                abortCode = "read_only_mode";
+                                abortMsg = "Read-only mode active in SkyDesk tray";
+                            }
                         }
                         if (abortCode == null && job.Hwnd != IntPtr.Zero && Win32.GetForegroundWindow() != job.Hwnd)
                         {

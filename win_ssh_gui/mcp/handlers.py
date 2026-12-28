@@ -222,12 +222,19 @@ def _parse_disabled_tools(raw: str) -> set:
     return {item.strip() for item in str(raw).split(",") if item.strip()}
 
 
-def _load_targets_file(raw_path: str, *, allow_v1_fallback_default=None, auto_init_default=None) -> dict:
+def _load_targets_file(
+    raw_path: str,
+    *,
+    allow_v1_fallback_default=None,
+    auto_init_default=None,
+    tray_default=None,
+) -> dict:
     return targets_mod._load_targets_file(
         raw_path,
         _get_cli_module(),
         allow_v1_fallback_default=allow_v1_fallback_default,
         auto_init_default=auto_init_default,
+        tray_default=tray_default,
     )
 
 
@@ -321,6 +328,7 @@ def configure_runtime(
             eff_targets,
             allow_v1_fallback_default=_RUNTIME_OPTS["allow_v1_fallback"],
             auto_init_default=_RUNTIME_OPTS["auto_init"],
+            tray_default=_RUNTIME_OPTS["tray"],
         )
         _RUNTIME_OPTS["targets"] = eff_targets
     else:

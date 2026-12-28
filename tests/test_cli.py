@@ -512,16 +512,19 @@ class TestCliV20(unittest.TestCase):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
-        self.assertEqual(len(captured_ps), 2)
-        install_ps = captured_ps[1]
-        self.assertIn("/warn:4", install_ps)
+        self.assertEqual(len(captured_ps), 3)
+        compile_ps = captured_ps[1]
+        install_ps = captured_ps[2]
+        self.assertIn("/warn:4", compile_ps)
+        self.assertIn("/out:$exeNew", compile_ps)
+        self.assertNotIn("Stop-Process", compile_ps)
         self.assertIn(
             "New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited",
             install_ps,
         )
         self.assertGreater(install_ps.find("Start-ScheduledTask"), install_ps.find("Remove-Item $tok -Force"))
-        # Opus P1 #14: remote init compiles to .new BEFORE stopping existing listener
-        self.assertLess(install_ps.find("/out:$exeNew"), install_ps.find("Stop-Process"))
+        # Remote init compiles to .new in a separate step BEFORE stopping existing listener
+        self.assertIn("Stop-Process", install_ps)
         self.assertIn("Move-Item -Path $exeNew -Destination $exe -Force", install_ps)
 
     def test_start_remote_listener_raises_on_nonzero_exit(self):
@@ -2025,6 +2028,101 @@ class TestCliV20(unittest.TestCase):
         self.assertIn("core", c_args)
         self.assertIn("--gui-port", c_args)
         self.assertIn("18896", c_args)
+
+    def test_v510_cmd_init_ssh_shutdown_after_compile_ordering(self):
+        with tempfile.TemporaryDirectory() as td:
+            tok_cache = Path(td) / "cached.token"
+            tok_cache.write_text("a" * 48, encoding="utf-8")
+            cfg = self.cli.load_default_config(
+                "/nonexistent/config.json",
+                host="user@127.0.0.1",
+                token_cache=str(tok_cache),
+            )
+
+            # 1. Compile failure MUST NOT call graceful shutdown or Stop-Process
+            fail_events = []
+
+            def fake_run_fail(cmd, *args, **kwargs):
+                if cmd and cmd[0] == "scp":
+                    fail_events.append("scp")
+                    return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
+                ps_text = ""
+                for arg in cmd:
+                    if isinstance(arg, str) and "-EncodedCommand " in arg:
+                        ps_text = base64.b64decode(arg.split("-EncodedCommand ", 1)[1].strip()).decode("utf-16le")
+                if "/out:$exeNew" in ps_text:
+                    fail_events.append("compile_fail")
+                    return subprocess.CompletedProcess(args=cmd, returncode=1, stdout=b"", stderr=b"CS1002 syntax error")
+                if "Stop-Process" in ps_text:
+                    fail_events.append("install")
+                else:
+                    fail_events.append("mkdir")
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
+
+            buf_fail = io.StringIO()
+            with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run_fail), \
+                 mock.patch.object(self.cli, "send_request", side_effect=AssertionError("shutdown must not run when csc fails")), \
+                 redirect_stdout(buf_fail):
+                rc_fail = self.cli.cmd_init(cfg, "")
+            self.assertEqual(rc_fail, 1)
+            self.assertEqual(fail_events, ["mkdir", "scp", "compile_fail"])
+
+            # 2. Compile success with existing token cache sends shutdown STRICTLY AFTER compile and BEFORE install
+            ok_events = []
+
+            def fake_run_ok(cmd, *args, **kwargs):
+                if cmd and cmd[0] == "scp":
+                    ok_events.append("scp")
+                    return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
+                ps_text = ""
+                for arg in cmd:
+                    if isinstance(arg, str) and "-EncodedCommand " in arg:
+                        ps_text = base64.b64decode(arg.split("-EncodedCommand ", 1)[1].strip()).decode("utf-16le")
+                if "/out:$exeNew" in ps_text:
+                    ok_events.append("compile")
+                elif "Stop-Process" in ps_text:
+                    ok_events.append("install")
+                else:
+                    ok_events.append("mkdir")
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"OK\n", stderr=b"")
+
+            def fake_req(_cfg, payload, **kw):
+                ok_events.append("req:" + payload["action"])
+                return {"ok": True, "version": "5.1.0"}
+
+            def fake_fetch(_cfg, refresh=False):
+                ok_events.append("fetch_token")
+                return "c" * 48
+
+            buf_ok = io.StringIO()
+            with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run_ok), \
+                 mock.patch.object(self.cli, "send_request", side_effect=fake_req), \
+                 mock.patch.object(self.cli, "fetch_token", side_effect=fake_fetch), \
+                 mock.patch.object(self.cli.time, "sleep"), \
+                 redirect_stdout(buf_ok):
+                rc_ok = self.cli.cmd_init(cfg, "")
+            self.assertEqual(rc_ok, 0)
+            self.assertEqual(
+                ok_events,
+                ["mkdir", "scp", "compile", "req:shutdown", "install", "fetch_token", "req:ping"],
+            )
+
+            # 3. Fresh host without cached token skips pre-install shutdown request
+            tok_cache.unlink()
+            fresh_events = []
+
+            def fake_req_fresh(_cfg, payload, **kw):
+                fresh_events.append("req:" + payload["action"])
+                return {"ok": True, "version": "5.1.0"}
+
+            buf_fresh = io.StringIO()
+            with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run_ok), \
+                 mock.patch.object(self.cli, "send_request", side_effect=fake_req_fresh), \
+                 mock.patch.object(self.cli, "fetch_token", return_value="d" * 48), \
+                 redirect_stdout(buf_fresh):
+                rc_fresh = self.cli.cmd_init(cfg, "")
+            self.assertEqual(rc_fresh, 0)
+            self.assertEqual(fresh_events, ["req:ping"])
 
 
 if __name__ == "__main__":

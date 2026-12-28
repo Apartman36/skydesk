@@ -50,8 +50,16 @@ namespace WinSshGui
 
         internal static void SetUiPaused(bool paused, bool byHwKill)
         {
-            _uiPaused = paused;
-            _pausedByHwKill = paused && byHwKill;
+            if (paused)
+            {
+                _pausedByHwKill = byHwKill;
+                _uiPaused = true;
+            }
+            else
+            {
+                _uiPaused = false;
+                _pausedByHwKill = false;
+            }
             TrayUi.RecordAction(paused ? (byHwKill ? "hw_kill_pause" : "tray_pause") : "tray_resume", 0, true, null);
             TrayUi.NotifyStateChanged();
         }
@@ -67,8 +75,8 @@ namespace WinSshGui
         {
             if (TrayUi.IsEnabled && !_uiPaused)
             {
-                _uiPaused = true;
                 _pausedByHwKill = true;
+                _uiPaused = true;
                 TrayUi.RecordAction("hw_kill_pause", 0, true, null);
                 TrayUi.NotifyStateChanged();
             }
@@ -475,7 +483,7 @@ namespace WinSshGui
         private static void PauseOrSleep(HumanProfile hp, ref SplitMix64 rng, int ms)
         {
             if (hp != null) HumanInput.SleepPause(hp, ref rng, 0);
-            else Thread.Sleep(ms);
+            else Win32.SleepInterruptible(ms);
         }
 
         private static bool CheckMutatingGuardrails(Dictionary<string, object> req, Dictionary<string, object> resp, int sid, bool act, Stopwatch sw)
@@ -582,7 +590,7 @@ namespace WinSshGui
 
             string expectedLayout = GetStr(req, "expected_layout_hash", "").Trim();
             bool requireActiveConsole = GetBool(req, "require_active_console");
-            bool preserveFocus = (batchDepth == 0 && isMutating && action != "focus" && GetBool(req, "preserve_user_focus"));
+            bool preserveFocus = (batchDepth == 0 && isMutating && action != "focus" && GetBool(req, "preserve_user_focus") && !_uiPaused && !_uiReadOnly);
             IntPtr savedUserFg = preserveFocus ? Win32.GetForegroundWindow() : IntPtr.Zero;
             if (batchDepth == 0) Win32.HasExpCur = false;
 
@@ -756,6 +764,13 @@ namespace WinSshGui
                         if (patEx != null && !string.IsNullOrEmpty(patEx.PatAbortCode))
                         {
                             if (patEx.PatAbortCode == "locked") resp["locked"] = true;
+                            else if (patEx.PatAbortCode == "read_only_mode") resp["read_only"] = true;
+                            else if (patEx.PatAbortCode == "user_interrupted")
+                            {
+                                if (_uiPaused) resp["paused"] = true;
+                                resp["delta_px"] = 0;
+                                resp["threshold_px"] = 0;
+                            }
                             Fail(resp, patEx.PatAbortCode, patEx.PatAbortMsg ?? patEx.PatAbortCode);
                             break;
                         }
@@ -798,6 +813,21 @@ namespace WinSshGui
                             {
                                 Monitor.Enter(_inputLock, ref lockTaken);
                                 if (IsLocked()) { resp["locked"] = true; Fail(resp, "locked", "Locked"); break; }
+                            }
+                            if (_uiPaused)
+                            {
+                                Fail(resp, "user_interrupted", _pausedByHwKill ? "Paused (Ctrl+Alt+Pause)" : "Paused from SkyDesk tray");
+                                resp["paused"] = true; resp["delta_px"] = 0; resp["threshold_px"] = 0;
+                                break;
+                            }
+                            if (_uiReadOnly)
+                            {
+                                Fail(resp, "read_only_mode", "Read-only mode active in SkyDesk tray");
+                                resp["read_only"] = true;
+                                break;
+                            }
+                            if (batchDepth == 0)
+                            {
                                 int curSid; bool curActive; GetSessionState(out curSid, out curActive);
                                 if (!CheckMutatingGuardrails(req, resp, curSid, curActive, sw)) return resp;
                             }
@@ -922,11 +952,14 @@ namespace WinSshGui
                         string typeText = GetStr(req, "text", "");
                         if (GetBool(req, "clear"))
                         {
+                            Win32.CheckHardwareKillSwitch();
                             SendKeyWithLayout(Win32.GetForegroundWindow(), new ushort[] { 0x11, 0x41 }, typeEnsureEn, typeHp, ref typeRng); PauseOrSleep(typeHp, ref typeRng, 40);
+                            Win32.CheckHardwareKillSwitch();
                             SendKeyOrHuman(new ushort[] { 0x08 }, typeHp, ref typeRng); PauseOrSleep(typeHp, ref typeRng, 40);
                         }
                         if (GetBool(req, "paste") && !string.IsNullOrEmpty(typeText))
                         {
+                            Win32.CheckHardwareKillSwitch();
                             int pasteDelayMs = Win32.Clamp(GetInt(req, "paste_delay_ms", 150), 50, 1000);
                             if (typeHp != null)
                             {
@@ -939,6 +972,7 @@ namespace WinSshGui
                             ClipboardSnapshot snap = StaWorker.SaveAndSetClipboard(typeText, out seqAfterSet);
                             try
                             {
+                                Win32.CheckHardwareKillSwitch();
                                 SendKeyWithLayout(Win32.GetForegroundWindow(), new ushort[] { 0x11, 0x56 }, typeEnsureEn, typeHp, ref typeRng);
                                 Win32.SleepInterruptible(pasteDelayMs);
                             }
@@ -950,12 +984,14 @@ namespace WinSshGui
                         }
                         else
                         {
+                            Win32.CheckHardwareKillSwitch();
                             if (typeHp != null) HumanInput.TypeText(typeText, typeHp, ref typeRng);
                             else Win32.SendUnicodeText(typeText);
                         }
                         if (GetBool(req, "press_enter"))
                         {
                             PauseOrSleep(typeHp, ref typeRng, 40);
+                            Win32.CheckHardwareKillSwitch();
                             SendKeyOrHuman(new ushort[] { 0x0D }, typeHp, ref typeRng);
                         }
                         Win32.SleepInterruptible(ClampWait(req, "wait_ms", 150));
@@ -1219,7 +1255,7 @@ namespace WinSshGui
                 else if (aex.ErrorCode == "invalid_monitor") { resp["monitor"] = aex.Arg1; resp["monitor_count"] = aex.Arg2; }
                 else if (aex.ErrorCode == "point_off_screen") { resp["x"] = aex.Arg1; resp["y"] = aex.Arg2; }
                 else if (aex.ErrorCode == "target_elevated") { resp["target_integrity"] = aex.Arg1; resp["agent_integrity"] = aex.Arg2; }
-                else if (aex.ErrorCode == "user_interrupted") { resp["delta_px"] = aex.Arg1; resp["threshold_px"] = aex.Arg2; }
+                else if (aex.ErrorCode == "user_interrupted") { resp["delta_px"] = aex.Arg1; resp["threshold_px"] = aex.Arg2; if (_uiPaused) resp["paused"] = true; }
                 else if (aex.ErrorCode == "window_not_found") { resp["open_windows"] = OpenWins(); }
                 AttachSession(resp, sessionId, isActiveConsole);
             }
@@ -1232,21 +1268,25 @@ namespace WinSshGui
             {
                 if (isMutating && batchDepth == 0 && !(action == "clipboard" && string.Equals(GetStr(req, "mode", "").Trim(), "get", StringComparison.OrdinalIgnoreCase)))
                     Interlocked.Increment(ref _mutationSeq);
-                if (preserveFocus && savedUserFg != IntPtr.Zero && Win32.IsWindow(savedUserFg) && !Win32.IsIconic(savedUserFg) &&
-                    !string.Equals(GetStr(resp, "error_code", ""), "user_interrupted", StringComparison.Ordinal))
+                if (preserveFocus && savedUserFg != IntPtr.Zero && !_uiPaused && !_uiReadOnly && Win32.IsWindow(savedUserFg) && !Win32.IsIconic(savedUserFg) &&
+                    !string.Equals(GetStr(resp, "error_code", ""), "user_interrupted", StringComparison.Ordinal) &&
+                    !string.Equals(GetStr(resp, "error_code", ""), "read_only_mode", StringComparison.Ordinal))
                 {
                     try
                     {
                         lock (_inputLock)
                         {
-                            if (Win32.GetForegroundWindow() != savedUserFg)
+                            if (!_uiPaused && !_uiReadOnly)
                             {
-                                Win32.FocusWindowPreserveState(savedUserFg);
-                                resp["focus_restored"] = (Win32.GetForegroundWindow() == savedUserFg);
-                            }
-                            else if ((bool)resp["ok"])
-                            {
-                                resp["focus_restored"] = true;
+                                if (Win32.GetForegroundWindow() != savedUserFg)
+                                {
+                                    Win32.FocusWindowPreserveState(savedUserFg);
+                                    resp["focus_restored"] = (Win32.GetForegroundWindow() == savedUserFg);
+                                }
+                                else if ((bool)resp["ok"])
+                                {
+                                    resp["focus_restored"] = true;
+                                }
                             }
                         }
                     }

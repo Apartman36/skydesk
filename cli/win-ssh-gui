@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """win-ssh-gui v5.1.0 - Lightweight native Windows GUI automation (local or over SSH).
 
-Zero-dependency Python 3 client that speaks newline-delimited JSON to a 112.5 KB
+Zero-dependency Python 3 client that speaks newline-delimited JSON to a ~149 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
 interactive session — either directly over loopback TCP (`--local`, zero SSH)
 or tunneled over persistent `ssh -W 127.0.0.1:<gui_port>` with OpenSSH ControlMaster.
@@ -1883,22 +1883,12 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
         creationflags=_win_creationflags(),
     )
 
-    # Best-effort graceful TCP shutdown before remote reinstall so tray icon exits cleanly
-    try:
-        send_request(cfg, {"action": "shutdown"}, retry_autostart=False, timeout=3)
-        time.sleep(0.25)
-    except Exception:
-        pass
-    _PERSISTENT_CLIENT.close()
-
-    tray_flag = "--tray" if _resolve_tray_enabled(cfg) else "--no-tray"
-    ps_install = f"""
+    # Compile to temporary .new FIRST so a build error never kills an existing running listener
+    ps_compile = f"""
 $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:USERPROFILE '{rdir}'
 {cs_prep_ps}
-$exe = Join-Path $base '{exe_name}'
 $exeNew = Join-Path $base '{exe_name}.new'
-$tok = Join-Path $base '{tok_name}'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
 if (-not (Test-Path $csc)) {{ $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }}
 if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
@@ -1906,13 +1896,45 @@ if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
   @csFiles
 if ($LASTEXITCODE -ne 0) {{ Remove-Item $exeNew -Force -ErrorAction SilentlyContinue; {cs_cleanup_ps}; throw "csc.exe failed with exit code $LASTEXITCODE" }}
+{cs_cleanup_ps}
+Write-Output ("BUILD_OK SIZE=" + (Get-Item $exeNew).Length)
+"""
+    enc_compile = base64.b64encode(ps_compile.encode("utf-16le")).decode("ascii")
+    res_compile = subprocess.run(
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc_compile}"],
+        capture_output=True,
+        timeout=35,
+        creationflags=_win_creationflags(),
+    )
+    if res_compile.returncode != 0:
+        err = res_compile.stderr.decode("utf-8", errors="replace").strip()
+        out = res_compile.stdout.decode("utf-8", errors="replace").strip()
+        print(json.dumps({"ok": False, "error": f"Remote build failed: {err or out}"}, ensure_ascii=False))
+        return 1
+
+    # Best-effort graceful TCP shutdown AFTER csc.exe succeeded so any existing tray icon exits cleanly
+    cache_p = Path(os.path.expanduser(cfg["token_cache"]))
+    if cache_p.is_file():
+        try:
+            send_request(cfg, {"action": "shutdown"}, retry_autostart=False, timeout=3)
+            time.sleep(0.25)
+        except Exception:
+            pass
+        _PERSISTENT_CLIENT.close()
+
+    tray_flag = "--tray" if _resolve_tray_enabled(cfg) else "--no-tray"
+    ps_install = f"""
+$ErrorActionPreference = 'Stop'
+$base = Join-Path $env:USERPROFILE '{rdir}'
+$exe = Join-Path $base '{exe_name}'
+$exeNew = Join-Path $base '{exe_name}.new'
+$tok = Join-Path $base '{tok_name}'
 Get-Process | Where-Object {{ $_.Path -eq $exe }} | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 for ($i = 0; $i -lt 5; $i++) {{
     try {{ Move-Item -Path $exeNew -Destination $exe -Force; break }}
     catch {{ if ($i -eq 4) {{ throw }}; Start-Sleep -Milliseconds 200 }}
 }}
-{cs_cleanup_ps}
 Remove-Item $tok -Force -ErrorAction SilentlyContinue
 $act = New-ScheduledTaskAction -Execute $exe -Argument "--port {port} --token-file `"$tok`" {tray_flag}"
 $trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
@@ -1938,7 +1960,7 @@ Write-Output ("INIT_OK SIZE=" + (Get-Item $exe).Length)
     if res.returncode != 0:
         err = res.stderr.decode("utf-8", errors="replace").strip()
         out = res.stdout.decode("utf-8", errors="replace").strip()
-        print(json.dumps({"ok": False, "error": f"Remote build failed: {err or out}"}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": f"Remote install failed: {err or out}"}, ensure_ascii=False))
         return 1
 
     fetch_token(cfg, refresh=True)

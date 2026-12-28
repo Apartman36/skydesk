@@ -345,7 +345,7 @@ namespace WinSshGui
         {
             if (Program.IsUiPaused)
             {
-                throw new AgentException("user_interrupted", "Paused from SkyDesk tray", 0, 0);
+                throw new AgentException("user_interrupted", Program.IsPausedByHwKill ? "Paused (Ctrl+Alt+Pause)" : "Paused from SkyDesk tray", 0, 0);
             }
             if ((GetAsyncKeyState(0x11) & 0x8000) != 0 &&
                 (GetAsyncKeyState(0x12) & 0x8000) != 0 &&
@@ -514,6 +514,7 @@ namespace WinSshGui
 
         public static void MouseClick(int x, int y, bool rb, bool dbl, bool mb)
         {
+            CheckHardwareKillSwitch();
             ValidatePointOnMonitor(x, y);
             CheckPointTargetAccess(x, y);
             uint down = mb ? 0x0020u : (rb ? 0x0008u : 0x0002u);
@@ -522,7 +523,7 @@ namespace WinSshGui
             bool atomic = vs.Width > 0 && vs.Height > 0;
             int nx = atomic ? NormAbs(x, vs.X, vs.Width) : 0;
             int ny = atomic ? NormAbs(y, vs.Y, vs.Height) : 0;
-            if (!atomic) { SetCursorChecked(x, y); Thread.Sleep(25); }
+            if (!atomic) { SetCursorChecked(x, y); Thread.Sleep(25); CheckHardwareKillSwitch(); }
             uint mf = 0xC001u; // MOUSEEVENTF_MOVE | ABSOLUTE | VIRTUALDESK
             int times = dbl ? 2 : 1;
             for (int i = 0; i < times; i++)
@@ -530,9 +531,9 @@ namespace WinSshGui
                 SendInputsChecked(atomic
                     ? new INPUT[] { MakeMouseInput(nx, ny, mf, 0), MakeMouseInput(0, 0, down, 0), MakeMouseInput(0, 0, up, 0) }
                     : new INPUT[] { MakeMouseInput(0, 0, down, 0), MakeMouseInput(0, 0, up, 0) });
-                if (i == 0 && dbl) Thread.Sleep(55);
+                RecordExpectedCursor(x, y);
+                if (i == 0 && dbl) SleepInterruptible(55);
             }
-            RecordExpectedCursor(x, y);
         }
 
         public static void MouseDrag(int x1, int y1, int x2, int y2, int steps, int ms, bool rb)
@@ -579,11 +580,12 @@ namespace WinSshGui
 
         public static void MouseScroll(int x, int y, int delta, int deltaX)
         {
+            CheckHardwareKillSwitch();
             ValidatePointOnMonitor(x, y);
             CheckPointTargetAccess(x, y);
             SetCursorChecked(x, y);
             RecordExpectedCursor(x, y);
-            Thread.Sleep(25);
+            SleepInterruptible(25);
             if (delta != 0) SendMouseEvent(0x0800u, unchecked((uint)delta));
             if (deltaX != 0) SendMouseEvent(0x01000u, unchecked((uint)deltaX));
         }

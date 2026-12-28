@@ -3429,6 +3429,43 @@ class TestMcpServerV20(unittest.TestCase):
 
         self.mcp.configure_runtime()
 
+    def test_v510_tray_flag_propagated_to_targets(self):
+        with tempfile.TemporaryDirectory() as td:
+            tf = Path(td) / "targets.json"
+            tf.write_text(json.dumps({
+                "default": "loc_inherit",
+                "targets": {
+                    "loc_inherit": {"local": True, "gui_port": 18891},
+                    "loc_explicit_on": {"local": True, "gui_port": 18892, "tray": True},
+                    "loc_explicit_off": {"local": True, "gui_port": 18893, "tray": False},
+                    "ssh_inherit": {"host": "user@10.0.0.2", "gui_port": 18894},
+                },
+            }), encoding="utf-8")
+
+            try:
+                # --no-tray propagates False to targets without explicit "tray" while preserving explicit True
+                self.mcp.configure_runtime(targets=str(tf), tray=False)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "loc_inherit"})[1]["tray"], False)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "loc_explicit_on"})[1]["tray"], True)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "loc_explicit_off"})[1]["tray"], False)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "ssh_inherit"})[1]["tray"], False)
+
+                # --tray propagates True to targets without explicit "tray" while preserving explicit False
+                self.mcp.configure_runtime(targets=str(tf), tray=True)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "loc_inherit"})[1]["tray"], True)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "loc_explicit_on"})[1]["tray"], True)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "loc_explicit_off"})[1]["tray"], False)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "ssh_inherit"})[1]["tray"], True)
+
+                # Omitted tray flag leaves inherited targets as None (auto mode)
+                self.mcp.configure_runtime(targets=str(tf))
+                self.assertIsNone(self.mcp._resolve_target_for_call({"target": "loc_inherit"})[1]["tray"])
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "loc_explicit_on"})[1]["tray"], True)
+                self.assertIs(self.mcp._resolve_target_for_call({"target": "loc_explicit_off"})[1]["tray"], False)
+                self.assertIsNone(self.mcp._resolve_target_for_call({"target": "ssh_inherit"})[1]["tray"])
+            finally:
+                self.mcp.configure_runtime()
+
 
 if __name__ == "__main__":
     unittest.main()
