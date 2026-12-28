@@ -6,8 +6,8 @@ Only the latest release on `main` receives security fixes and updates:
 
 | Version | Supported |
 | ------- | --------- |
-| `5.0.x` | Yes |
-| `<= 4.x` | No |
+| `5.2.x` | Yes |
+| `<= 5.1.x` | No |
 
 ## Threat Model & Protections
 

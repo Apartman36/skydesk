@@ -6,15 +6,15 @@ Thank you for contributing! `SkyDesk` is built around strict core boundaries and
 
 `SkyDesk` is deliberately a **minimal, auditable Windows OS bridge**, not an all-in-one agent framework:
 
-- **Binary budget (`<= 125 KB`, current `112.5 KB`):** `windows/*.cs` must stay pure C# 5 compiled by built-in `.NET Framework 4.x csc.exe /warn:4 /warnaserror /optimize` with **0 warnings** and **0 WPF / NuGet / SDK dependencies** (only `System.Windows.Forms.dll`, `System.Drawing.dll`, `System.Web.Extensions.dll`, plus native Win32/COM P/Invoke).
-- **Zero external dependencies (`0 deps`):** Python CLI & MCP code (`cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`) must remain pure Python 3.9+ standard library (`dependencies = []`).
-- **Lean MCP tool surface (`<= 14 tools`, `<= 16.5 KB` schema):** Do not add app-specific tools or exceed 14 MCP tools (`--profile core` exposes the 7 main tools). Higher-level recipes, OCR, VLM planners, and app-specific adapters belong in separate community packages or skills (see `Community Extensions` in `README.md`).
+- **Binary budget (`<= 256 KB`, current `218.0 KB`):** `windows/*.cs` must stay pure C# 5 compiled by built-in `.NET Framework 4.x csc.exe /warn:4 /warnaserror /optimize` with **0 warnings** and **0 WPF / NuGet / SDK dependencies** (only `System.Windows.Forms.dll`, `System.Drawing.dll`, `System.Web.Extensions.dll`, plus native Win32/COM P/Invoke).
+- **Zero external dependencies (`0 deps`):** Python CLI & MCP code (`cli/win-ssh-gui`, `win_ssh_gui/mcp/*.py`) must remain pure Python 3.11+ standard library (`dependencies = []`).
+- **Lean MCP tool surface (`<= 15 tools`, `<= 19 KB` full schema):** Do not add app-specific tools or bloat default schemas (`--profile frontier` exposes 7 tools in `~1.0K` tokens; `--profile local-sgr` exposes 7 SGR tools in `~1.3K` tokens; `--profile core` exposes 7 tools). Higher-level recipes, OCR, VLM planners, and app-specific adapters belong in separate community packages or skills.
 - **OS-bridge only & fail-closed security:** Always bind strictly to `127.0.0.1`, enforce v2 mutual HMAC-SHA256 authentication (never silently downgrade to v1 plaintext tokens), keep the listener non-elevated (`RunLevel Limited` / UIPI-compliant), preserve the physical user kill-switch (`user_interrupted`), never add telemetry, and never bypass UAC or lock screens.
 
 ## Engineering Invariants
 
-1. **Zero external dependencies & clean builds:** `csc.exe /warn:4 /warnaserror /optimize` produces 0 warnings and `<= 125 KB` `.exe`; Python stdlib only.
-2. **Exactly-once safety & MCP schema quality:** Never replay timed-out mutating requests, preserve `req_id` deduplication, keep 100% parameter descriptions and bounds across all 14 MCP tools (without `oneOf`/`anyOf`), and never attach `structuredContent` alongside MCP image blocks.
+1. **Zero external dependencies & clean builds:** `csc.exe /warn:4 /warnaserror /optimize` produces 0 warnings and `<= 256 KB` `.exe`; Python stdlib only.
+2. **Exactly-once safety & MCP schema quality:** Never replay timed-out mutating requests, preserve `req_id` deduplication, keep 100% parameter descriptions and bounds across all 15 full-profile MCP tools (without `oneOf`/`anyOf`), and never attach `structuredContent` alongside MCP image blocks.
 3. **Verifiable tests:** Every change should update `CHANGELOG.md` and pass the full Python unit suite plus Windows CI build and smoke checks.
 
 ## Local Development & Testing

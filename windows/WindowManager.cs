@@ -8,6 +8,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.Win32;
 
 namespace WinSshGui
 {
@@ -102,6 +104,14 @@ namespace WinSshGui
         public uint DpiY;
     }
 
+    internal sealed class DisplaySnapshot
+    {
+        public Rectangle VirtualBounds;
+        public MonitorEntry[] Monitors;
+        public string LayoutHash;
+        public long TimestampTicks;
+    }
+
     internal static partial class Win32
     {
         public delegate bool EnumWindowsProc(IntPtr h, IntPtr lp);
@@ -118,6 +128,18 @@ namespace WinSshGui
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr p, uint f, StringBuilder sb, ref uint n);
         [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
         [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool CreateProcessW(
+            string lpApplicationName,
+            StringBuilder lpCommandLine,
+            IntPtr lpProcessAttributes,
+            IntPtr lpThreadAttributes,
+            bool bInheritHandles,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFOW lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
         [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
         [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr t, int c, IntPtr b, uint n, out uint r);
         [DllImport("advapi32.dll")] public static extern IntPtr GetSidSubAuthorityCount(IntPtr s);
@@ -179,6 +201,7 @@ namespace WinSshGui
         [DllImport("shell32.dll")] public static extern void ILFree(IntPtr pidl);
         [DllImport("shell32.dll")] public static extern int SHOpenFolderAndSelectItems(IntPtr pidlFolder, uint cidl, IntPtr apidl, uint dwFlags);
         [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr h, int t, out uint dx, out uint dy);
+        [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
         [DllImport("user32.dll")] public static extern uint MsgWaitForMultipleObjectsEx(uint n, IntPtr[] p, uint ms, uint m, uint f);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PeekMessage(out MSG m, IntPtr h, uint mn, uint mx, uint rm);
         [DllImport("user32.dll")] public static extern bool TranslateMessage(ref MSG m);
@@ -215,6 +238,26 @@ namespace WinSshGui
         }
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct MONITORINFOEX { public uint cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
         [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public uint cbSize, flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public RECT rcCaret; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct STARTUPINFOW
+        {
+            public uint cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public uint dwX, dwY, dwXSize, dwYSize;
+            public uint dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public ushort wShowWindow, cbReserved2;
+            public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public uint dwProcessId;
+            public uint dwThreadId;
+        }
 
         public const int DWMWA_CLOAKED = 14;
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
@@ -348,9 +391,64 @@ namespace WinSshGui
             catch (Exception) { return GetSelfRamMb(); }
         }
 
+        private static volatile int _threadDpiCtxState = 0; // 0=unknown, 1=PMv2 supported, -1=unsupported (Win8.1/Win10<=1607)
+        private static int _procDpiFallbackDone = 0;
+        private static readonly object _dispCacheLock = new object();
+        private static DisplaySnapshot _dispCache;
+        private static readonly long DispCacheTtlTicks = Math.Max(1L, Stopwatch.Frequency / 4);
+
+        private static void ApplyLegacyProcessDpiFallbackOnce()
+        {
+            if (Interlocked.Exchange(ref _procDpiFallbackDone, 1) != 0) return;
+            try
+            {
+                int hr = SetProcessDpiAwareness(2 /* PROCESS_PER_MONITOR_DPI_AWARE */);
+                if (hr == 0 || hr == unchecked((int)0x80070005)) return;
+            }
+            catch (Exception) { }
+            try { SetProcessDPIAware(); } catch (Exception) { }
+        }
+
+        public static void InitProcessDpiAwareness()
+        {
+            try
+            {
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4)))
+                {
+                    _threadDpiCtxState = 1;
+                    return;
+                }
+            }
+            catch (EntryPointNotFoundException) { _threadDpiCtxState = -1; }
+            catch (DllNotFoundException) { _threadDpiCtxState = -1; }
+            catch (Exception) { }
+            ApplyLegacyProcessDpiFallbackOnce();
+        }
+
         public static void EnsureThreadDpiAware()
         {
-            try { SetThreadDpiAwarenessContext(new IntPtr(-4)); }
+            int st = _threadDpiCtxState;
+            if (st < 0)
+            {
+                if (Interlocked.CompareExchange(ref _procDpiFallbackDone, 0, 0) == 0)
+                    ApplyLegacyProcessDpiFallbackOnce();
+                return;
+            }
+            try
+            {
+                SetThreadDpiAwarenessContext(new IntPtr(-4));
+                if (st == 0) _threadDpiCtxState = 1;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                _threadDpiCtxState = -1;
+                ApplyLegacyProcessDpiFallbackOnce();
+            }
+            catch (DllNotFoundException)
+            {
+                _threadDpiCtxState = -1;
+                ApplyLegacyProcessDpiFallbackOnce();
+            }
             catch (Exception) { }
         }
 
@@ -603,15 +701,20 @@ namespace WinSshGui
             return st.Pops;
         }
 
-        public static Rectangle GetVirtualScreenBounds()
+        private static Rectangle GetVirtualScreenBoundsRaw()
         {
-            EnsureThreadDpiAware();
             int vx = GetSystemMetrics(76);
             int vy = GetSystemMetrics(77);
             int vw = GetSystemMetrics(78);
             int vh = GetSystemMetrics(79);
             if (vw > 0 && vh > 0) return new Rectangle(vx, vy, vw, vh);
             return Rectangle.Empty;
+        }
+
+        public static Rectangle GetVirtualScreenBounds()
+        {
+            EnsureThreadDpiAware();
+            return GetVirtualScreenBoundsRaw();
         }
 
         private sealed class MonitorEnumState
@@ -650,14 +753,251 @@ namespace WinSshGui
             }
         }
 
-        public static List<MonitorEntry> EnumerateMonitors()
+        public static DisplaySnapshot GetDisplaySnapshot()
         {
             EnsureThreadDpiAware();
+            Rectangle vs = GetVirtualScreenBoundsRaw();
+            long now = Stopwatch.GetTimestamp();
+            lock (_dispCacheLock)
+            {
+                if (_dispCache != null && (now - _dispCache.TimestampTicks) < DispCacheTtlTicks && _dispCache.VirtualBounds == vs)
+                    return _dispCache;
+            }
             MonitorEnumState st = new MonitorEnumState();
             MonitorEnumProc cb = st.Callback;
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero);
             GC.KeepAlive(cb);
-            return st.Monitors;
+            MonitorEntry[] arr = st.Monitors.ToArray();
+            string lh = Program.ComputeDisplayHash(vs, arr);
+            DisplaySnapshot snap = new DisplaySnapshot
+            {
+                VirtualBounds = vs,
+                Monitors = arr,
+                LayoutHash = lh,
+                TimestampTicks = Stopwatch.GetTimestamp()
+            };
+            lock (_dispCacheLock) { _dispCache = snap; }
+            return snap;
+        }
+
+        public static bool TryFindMonitorAtPoint(int x, int y, DisplaySnapshot snap, out uint dpi, out Rectangle monRect)
+        {
+            dpi = 96u;
+            monRect = Rectangle.Empty;
+            if (snap != null && snap.Monitors != null)
+            {
+                MonitorEntry[] ms = snap.Monitors;
+                for (int i = 0; i < ms.Length; i++)
+                {
+                    if (ms[i].Bounds.Contains(x, y))
+                    {
+                        dpi = (ms[i].DpiX >= 72u && ms[i].DpiX <= 480u) ? ms[i].DpiX : 96u;
+                        monRect = ms[i].Bounds;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public static List<MonitorEntry> EnumerateMonitors()
+        {
+            return new List<MonitorEntry>(GetDisplaySnapshot().Monitors);
+        }
+
+        private static bool ContainsControlChars(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c < 0x20 || c == 0x7F) return true;
+            }
+            return false;
+        }
+
+        private static string QuoteWin32Arg(string arg)
+        {
+            if (string.IsNullOrEmpty(arg)) return "\"\"";
+            bool needQuote = false;
+            for (int i = 0; i < arg.Length; i++)
+            {
+                char c = arg[i];
+                if (c == ' ' || c == '\t' || c == '"') { needQuote = true; break; }
+            }
+            if (!needQuote) return arg;
+            StringBuilder sb = new StringBuilder(arg.Length + 8);
+            sb.Append('"');
+            int bs = 0;
+            for (int i = 0; i < arg.Length; i++)
+            {
+                char c = arg[i];
+                if (c == '\\') bs++;
+                else if (c == '"')
+                {
+                    sb.Append('\\', bs * 2 + 1);
+                    sb.Append('"');
+                    bs = 0;
+                }
+                else
+                {
+                    if (bs > 0) { sb.Append('\\', bs); bs = 0; }
+                    sb.Append(c);
+                }
+            }
+            if (bs > 0) sb.Append('\\', bs * 2);
+            sb.Append('"');
+            return sb.ToString();
+        }
+
+        private static string TryLookupAppPathRegistry(string fileName)
+        {
+            string subKey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + fileName;
+            RegistryKey[] roots = new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine };
+            for (int i = 0; i < roots.Length; i++)
+            {
+                try
+                {
+                    using (RegistryKey rk = roots[i].OpenSubKey(subKey, false))
+                    {
+                        if (rk == null) continue;
+                        string val = rk.GetValue(null) as string;
+                        if (string.IsNullOrWhiteSpace(val)) continue;
+                        val = Environment.ExpandEnvironmentVariables(val.Trim().Trim('"'));
+                        if (val.Length > 0 && File.Exists(val)) return Path.GetFullPath(val);
+                    }
+                }
+                catch (Exception) { }
+            }
+            return null;
+        }
+
+        private static string ResolveExecutablePath(string exe)
+        {
+            if (string.IsNullOrWhiteSpace(exe))
+                throw new AgentException("invalid_argument", "Missing exe", 0, 0);
+            string trimmed = exe.Trim();
+            if (trimmed.Length > 1024 || ContainsControlChars(trimmed) || trimmed.IndexOf('"') >= 0)
+                throw new AgentException("invalid_argument", "Invalid exe", 0, 0);
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char c = trimmed[i];
+                if (c == '<' || c == '>' || c == '|' || c == '*' || c == '?')
+                    throw new AgentException("invalid_argument", "Invalid characters in exe", 0, 0);
+            }
+
+            bool hasPath = (trimmed.IndexOf('\\') >= 0 || trimmed.IndexOf('/') >= 0 || trimmed.IndexOf(':') >= 0);
+            if (hasPath)
+            {
+                string full;
+                try { full = Path.GetFullPath(trimmed); }
+                catch (Exception) { throw new AgentException("invalid_argument", "Invalid exe path", 0, 0); }
+                if (File.Exists(full)) return full;
+                if (!Path.HasExtension(full) && File.Exists(full + ".exe")) return full + ".exe";
+                throw new AgentException("launch_failed", "Executable not found: " + trimmed, 0, 0);
+            }
+
+            for (int i = 0; i < trimmed.Length; i++)
+                if (char.IsWhiteSpace(trimmed[i]))
+                    throw new AgentException("invalid_argument", "Bare exe name must not contain whitespace", 0, 0);
+
+            string[] cands = Path.HasExtension(trimmed)
+                ? new string[] { trimmed }
+                : new string[] { trimmed + ".exe", trimmed };
+
+            var searchDirs = new List<string>();
+            try { string sys = Environment.SystemDirectory; if (!string.IsNullOrEmpty(sys)) searchDirs.Add(sys); } catch (Exception) { }
+            try { string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows); if (!string.IsNullOrEmpty(win)) searchDirs.Add(win); } catch (Exception) { }
+            string pathEnv = Environment.GetEnvironmentVariable("PATH");
+            if (!string.IsNullOrEmpty(pathEnv))
+            {
+                string[] parts = pathEnv.Split(';');
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string d = parts[i].Trim().Trim('"');
+                    if (d.Length > 0) searchDirs.Add(d);
+                }
+            }
+
+            for (int ci = 0; ci < cands.Length; ci++)
+            {
+                string cn = cands[ci];
+                for (int di = 0; di < searchDirs.Count; di++)
+                {
+                    try
+                    {
+                        string p = Path.Combine(searchDirs[di], cn);
+                        if (File.Exists(p)) return Path.GetFullPath(p);
+                    }
+                    catch (Exception) { }
+                }
+                string regPath = TryLookupAppPathRegistry(cn);
+                if (regPath != null) return regPath;
+            }
+            throw new AgentException("launch_failed", "Executable not found: " + trimmed, 0, 0);
+        }
+
+        public static void LaunchProcess(string exe, string[] argList, string rawArgs, string workingDir, out int pid, out string resolvedExe)
+        {
+            pid = 0;
+            resolvedExe = ResolveExecutablePath(exe);
+
+            string workDirFull = null;
+            if (!string.IsNullOrWhiteSpace(workingDir))
+            {
+                string wd = workingDir.Trim();
+                if (wd.Length > 1024 || ContainsControlChars(wd) || wd.IndexOf('"') >= 0)
+                    throw new AgentException("invalid_argument", "Invalid working_dir", 0, 0);
+                try { workDirFull = Path.GetFullPath(wd); }
+                catch (Exception) { throw new AgentException("invalid_argument", "Invalid working_dir", 0, 0); }
+                if (!Directory.Exists(workDirFull))
+                    throw new AgentException("invalid_argument", "Working directory not found", 0, 0);
+            }
+
+            StringBuilder cmdLine = new StringBuilder(QuoteWin32Arg(resolvedExe));
+            if (argList != null)
+            {
+                for (int i = 0; i < argList.Length; i++)
+                {
+                    string a = argList[i];
+                    if (ContainsControlChars(a))
+                        throw new AgentException("invalid_argument", "Control characters not allowed in args", 0, 0);
+                    cmdLine.Append(' ').Append(QuoteWin32Arg(a));
+                    if (cmdLine.Length > 32766)
+                        throw new AgentException("invalid_argument", "Command line too long", 0, 0);
+                }
+            }
+            else if (!string.IsNullOrEmpty(rawArgs))
+            {
+                if (ContainsControlChars(rawArgs))
+                    throw new AgentException("invalid_argument", "Control characters not allowed in args", 0, 0);
+                cmdLine.Append(' ').Append(rawArgs);
+                if (cmdLine.Length > 32766)
+                    throw new AgentException("invalid_argument", "Command line too long", 0, 0);
+            }
+
+            CheckMutatingAllowed();
+            STARTUPINFOW si = new STARTUPINFOW();
+            si.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFOW));
+            si.dwFlags = 0x00000001u; // STARTF_USESHOWWINDOW
+            si.wShowWindow = 1; // SW_SHOWNORMAL
+            PROCESS_INFORMATION pi;
+            if (!CreateProcessW(resolvedExe, cmdLine, IntPtr.Zero, IntPtr.Zero, false, 0x04000000u /* CREATE_DEFAULT_ERROR_MODE */, IntPtr.Zero, workDirFull, ref si, out pi))
+            {
+                int winErr = Marshal.GetLastWin32Error();
+                if (winErr == 740 || winErr == 5 || winErr == 1260 || winErr == 4551)
+                {
+                    string bmsg = (winErr == 740) ? "Elevation required (win32=740)" : ("Launch blocked by OS policy/permissions (win32=" + winErr + ")");
+                    throw new AgentException("launch_blocked", bmsg, winErr, 0);
+                }
+                throw new AgentException("launch_failed", "CreateProcessW failed (win32=" + winErr + ")", winErr, 0);
+            }
+            try { pid = unchecked((int)pi.dwProcessId); }
+            finally
+            {
+                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            }
         }
 
         public static bool TryGetWindowRect(IntPtr hwnd, out Rectangle rect)
@@ -737,13 +1077,13 @@ namespace WinSshGui
 
         private static bool TryGetPrimaryBounds(out Rectangle bounds)
         {
-            List<MonitorEntry> mons = Win32.EnumerateMonitors();
-            for (int i = 0; i < mons.Count; i++)
+            DisplaySnapshot snap = Win32.GetDisplaySnapshot();
+            MonitorEntry[] mons = snap.Monitors;
+            for (int i = 0; i < mons.Length; i++)
                 if (mons[i].Primary && mons[i].Bounds.Width > 0 && mons[i].Bounds.Height > 0) { bounds = mons[i].Bounds; return true; }
-            for (int i = 0; i < mons.Count; i++)
+            for (int i = 0; i < mons.Length; i++)
                 if (mons[i].Bounds.Width > 0 && mons[i].Bounds.Height > 0) { bounds = mons[i].Bounds; return true; }
-            Rectangle vs = Win32.GetVirtualScreenBounds();
-            if (vs.Width > 0 && vs.Height > 0) { bounds = vs; return true; }
+            if (snap.VirtualBounds.Width > 0 && snap.VirtualBounds.Height > 0) { bounds = snap.VirtualBounds; return true; }
             bounds = Rectangle.Empty;
             return false;
         }
@@ -760,29 +1100,33 @@ namespace WinSshGui
             return a.DpiY.CompareTo(b.DpiY);
         }
 
-        private static string ComputeLayoutHash()
+        internal static string ComputeDisplayHash(Rectangle vs, MonitorEntry[] mons)
         {
-            Win32.EnsureThreadDpiAware();
-            Rectangle vs = Win32.GetVirtualScreenBounds();
-            List<MonitorEntry> mons = Win32.EnumerateMonitors();
-            mons.Sort(CompareMon);
+            MonitorEntry[] sorted = new MonitorEntry[mons.Length];
+            Array.Copy(mons, sorted, mons.Length);
+            Array.Sort(sorted, CompareMon);
             StringBuilder sb = new StringBuilder();
             sb.AppendFormat(CultureInfo.InvariantCulture, "vs:{0},{1},{2},{3}|", vs.X, vs.Y, vs.Width, vs.Height);
-            for (int i = 0; i < mons.Count; i++)
+            for (int i = 0; i < sorted.Length; i++)
             {
                 if (i > 0) sb.Append(';');
-                MonitorEntry m = mons[i];
+                MonitorEntry m = sorted[i];
                 sb.AppendFormat(CultureInfo.InvariantCulture, "m:{0},{1},{2},{3},{4},{5},{6}", m.Bounds.X, m.Bounds.Y, m.Bounds.Width, m.Bounds.Height, m.Primary ? 1 : 0, (int)m.DpiX, (int)m.DpiY);
             }
             using (SHA256 sha = SHA256.Create())
                 return ToHex(sha.ComputeHash(Utf8.GetBytes(sb.ToString())), 6);
         }
 
+        private static string ComputeLayoutHash()
+        {
+            return Win32.GetDisplaySnapshot().LayoutHash;
+        }
+
         private static List<Dictionary<string, object>> GetMonitors()
         {
-            List<MonitorEntry> mons = Win32.EnumerateMonitors();
-            var list = new List<Dictionary<string, object>>(mons.Count);
-            for (int i = 0; i < mons.Count; i++)
+            MonitorEntry[] mons = Win32.GetDisplaySnapshot().Monitors;
+            var list = new List<Dictionary<string, object>>(mons.Length);
+            for (int i = 0; i < mons.Length; i++)
             {
                 MonitorEntry m = mons[i];
                 Rectangle b = m.Bounds;

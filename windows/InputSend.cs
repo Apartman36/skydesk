@@ -164,36 +164,53 @@ namespace WinSshGui
             return s;
         }
 
+        private static void DisposeSnapshotImage(ClipboardSnapshot snap)
+        {
+            if (snap != null && snap.ClonedImage != null)
+            {
+                try { snap.ClonedImage.Dispose(); } catch (Exception) { }
+                snap.ClonedImage = null;
+            }
+        }
+
         private static void RestoreClipboardOnSta(ClipboardSnapshot snap, uint expectedSeq)
         {
-            if (snap == null || Win32.GetClipboardSequenceNumber() != expectedSeq) return;
-            bool hasAny = snap.Text != null || snap.Rtf != null || snap.Html != null || snap.ClonedImage != null || (snap.FileDrop != null && snap.FileDrop.Count > 0);
-            if (hasAny)
+            if (snap == null) return;
+            try
             {
-                DataObject dobj = new DataObject();
-                if (snap.Text != null) dobj.SetText(snap.Text, TextDataFormat.UnicodeText);
-                if (snap.Rtf != null) dobj.SetText(snap.Rtf, TextDataFormat.Rtf);
-                if (snap.Html != null) dobj.SetText(snap.Html, TextDataFormat.Html);
-                if (snap.ClonedImage != null) dobj.SetImage(snap.ClonedImage);
-                if (snap.FileDrop != null && snap.FileDrop.Count > 0) dobj.SetFileDropList(snap.FileDrop);
-                if (snap.WasPrivate)
+                if (Win32.GetClipboardSequenceNumber() != expectedSeq) return;
+                bool hasAny = snap.Text != null || snap.Rtf != null || snap.Html != null || snap.ClonedImage != null || (snap.FileDrop != null && snap.FileDrop.Count > 0);
+                if (hasAny)
                 {
-                    foreach (string k in new string[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
-                        dobj.SetData(k, new MemoryStream(new byte[4]));
+                    DataObject dobj = new DataObject();
+                    if (snap.Text != null) dobj.SetText(snap.Text, TextDataFormat.UnicodeText);
+                    if (snap.Rtf != null) dobj.SetText(snap.Rtf, TextDataFormat.Rtf);
+                    if (snap.Html != null) dobj.SetText(snap.Html, TextDataFormat.Html);
+                    if (snap.ClonedImage != null) dobj.SetImage(snap.ClonedImage);
+                    if (snap.FileDrop != null && snap.FileDrop.Count > 0) dobj.SetFileDropList(snap.FileDrop);
+                    if (snap.WasPrivate)
+                    {
+                        foreach (string k in new string[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+                            dobj.SetData(k, new MemoryStream(new byte[4]));
+                    }
+                    for (int tries = 0; tries < 3; tries++)
+                    {
+                        try { Clipboard.SetDataObject(dobj, true); break; }
+                        catch (ExternalException) { if (tries < 2) Thread.Sleep(20); }
+                    }
                 }
-                for (int tries = 0; tries < 3; tries++)
+                else if (snap.WasEmpty)
                 {
-                    try { Clipboard.SetDataObject(dobj, true); break; }
-                    catch (ExternalException) { if (tries < 2) Thread.Sleep(20); }
+                    for (int tries = 0; tries < 3; tries++)
+                    {
+                        try { Clipboard.Clear(); break; }
+                        catch (ExternalException) { if (tries < 2) Thread.Sleep(20); }
+                    }
                 }
             }
-            else if (snap.WasEmpty)
+            finally
             {
-                for (int tries = 0; tries < 3; tries++)
-                {
-                    try { Clipboard.Clear(); break; }
-                    catch (ExternalException) { if (tries < 2) Thread.Sleep(20); }
-                }
+                DisposeSnapshotImage(snap);
             }
         }
 
@@ -223,7 +240,9 @@ namespace WinSshGui
                     if (_hookName == IntPtr.Zero) _hookName = Win32.SetWinEventHook(Win32.EVENT_OBJECT_NAMECHANGE, Win32.EVENT_OBJECT_NAMECHANGE, IntPtr.Zero, _weCb, 0u, 0u, Win32.WINEVENT_OUTOFCONTEXT);
                     break;
                 case OP_HOOK_RELEASE:
-                    if (Interlocked.CompareExchange(ref _hkRef, 0, 0) <= 0) UnhookWinEventsOnSta();
+                    bool shouldUnhook;
+                    lock (_queueLock) { shouldUnhook = (_hkRef <= 0); }
+                    if (shouldUnhook) UnhookWinEventsOnSta();
                     break;
             }
         }
@@ -245,13 +264,22 @@ namespace WinSshGui
                     PumpMessages();
                 }
                 if (_stopped) break;
-                Win32.MsgWaitForMultipleObjectsEx(1, handles, 200, 0x04FF, 0x0004);
+                Win32.MsgWaitForMultipleObjectsEx(1, handles, 0xFFFFFFFFu /* INFINITE */, 0x04FF, 0x0004);
+            }
+            // Drain any unexecuted items on shutdown so STA-owned resources (ClonedImage) never leak
+            while (true)
+            {
+                WorkItem rem = null;
+                lock (_queueLock) { if (_queue.Count > 0) rem = _queue.Dequeue(); }
+                if (rem == null) break;
+                if (rem.Op == OP_CLIP_RESTORE) DisposeSnapshotImage(rem.Snap);
+                rem.Done.Set();
             }
             UnhookWinEventsOnSta();
             Program.ReleaseComSafe(_vdmObj); _vdmObj = null; _vdm = null;
         }
 
-        private static WorkItem Submit(WorkItem item, int toMs)
+        private static void EnsureStarted()
         {
             if (_thread == null)
             {
@@ -267,6 +295,11 @@ namespace WinSshGui
                     }
                 }
             }
+        }
+
+        private static WorkItem Submit(WorkItem item, int toMs)
+        {
+            EnsureStarted();
             lock (_queueLock) { _queue.Enqueue(item); }
             _wake.Set();
             if (!item.Done.Wait(toMs)) throw new TimeoutException("STA timeout");
@@ -284,15 +317,50 @@ namespace WinSshGui
         public static string GetClipboardText() { return (Submit(new WorkItem { Op = OP_CLIP_GET }, 3000).Result as string) ?? ""; }
         public static bool SetClipboardVerified(string s) { object r = Submit(new WorkItem { Op = OP_CLIP_SET, Text = s }, 3000).Result; return r is bool && (bool)r; }
         public static ClipboardSnapshot SaveAndSetClipboard(string s, out uint seq) { WorkItem w = Submit(new WorkItem { Op = OP_CLIP_SAVE_SET, Text = s }, 3000); seq = w.Seq; return (ClipboardSnapshot)w.Result; }
-        public static void RestoreClipboardIfUnchanged(ClipboardSnapshot s, uint seq) { if (s == null) return; try { Submit(new WorkItem { Op = OP_CLIP_RESTORE, Snap = s, Seq = seq }, 3000); } catch (Exception) { } }
-        public static void AcquireWindowEventWaiter() { Interlocked.Increment(ref _hkRef); try { Submit(new WorkItem { Op = OP_HOOK_ACQUIRE }, 1000); } catch (Exception) { } }
+
+        // Transfers ownership of s.ClonedImage to StaWorker so timeout never causes use-after-dispose
+        public static void RestoreClipboardIfUnchanged(ClipboardSnapshot s, uint seq)
+        {
+            if (s == null) return;
+            if (_stopped) { DisposeSnapshotImage(s); return; }
+            WorkItem item = new WorkItem { Op = OP_CLIP_RESTORE, Snap = s, Seq = seq };
+            bool enqueued = false;
+            try
+            {
+                EnsureStarted();
+                lock (_queueLock)
+                {
+                    if (!_stopped) { _queue.Enqueue(item); enqueued = true; }
+                }
+                if (!enqueued) { DisposeSnapshotImage(s); return; }
+                _wake.Set();
+                item.Done.Wait(3000);
+            }
+            catch (Exception)
+            {
+                if (!enqueued) DisposeSnapshotImage(s);
+            }
+        }
+
+        public static void AcquireWindowEventWaiter()
+        {
+            lock (_queueLock) { _hkRef++; }
+            try { Submit(new WorkItem { Op = OP_HOOK_ACQUIRE }, 1000); } catch (Exception) { }
+        }
+
         public static void ReleaseWindowEventWaiter()
         {
-            if (Interlocked.Decrement(ref _hkRef) <= 0)
+            bool needRelease = false;
+            lock (_queueLock)
             {
-                Interlocked.CompareExchange(ref _hkRef, 0, -1);
-                if (_thread != null && !_stopped) { lock (_queueLock) { _queue.Enqueue(new WorkItem { Op = OP_HOOK_RELEASE }); } try { _wake.Set(); } catch (Exception) { } }
+                if (_hkRef > 0) _hkRef--;
+                if (_hkRef == 0 && _thread != null && !_stopped)
+                {
+                    _queue.Enqueue(new WorkItem { Op = OP_HOOK_RELEASE });
+                    needRelease = true;
+                }
             }
+            if (needRelease) { try { _wake.Set(); } catch (Exception) { } }
         }
         public static long GetWindowEventSeq() { lock (_weLock) { return _weSeq; } }
 
@@ -345,14 +413,14 @@ namespace WinSshGui
         {
             if (Program.IsUiPaused)
             {
-                throw new AgentException("user_interrupted", Program.IsPausedByHwKill ? "Paused (Ctrl+Alt+Pause)" : "Paused from SkyDesk tray", 0, 0);
+                throw new AgentException("user_interrupted", Program.IsPausedByHwKill ? "Paused (Ctrl+Alt+Pause/Backspace)" : "Paused from SkyDesk tray", 0, 0);
             }
             if ((GetAsyncKeyState(0x11) & 0x8000) != 0 &&
                 (GetAsyncKeyState(0x12) & 0x8000) != 0 &&
-                (GetAsyncKeyState(0x13) & 0x8000) != 0)
+                ((GetAsyncKeyState(0x13) & 0x8000) != 0 || (GetAsyncKeyState(0x08) & 0x8000) != 0))
             {
                 Program.OnHardwareKillSwitchTriggered();
-                throw new AgentException("user_interrupted", "Hardware kill-switch (Ctrl+Alt+Pause)", 0, 0);
+                throw new AgentException("user_interrupted", "Hardware kill-switch (Ctrl+Alt+Pause/Backspace)", 0, 0);
             }
         }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic End-to-End Functional + Performance + Leak Benchmark for win-ssh-gui.
 
-Verifies ALL 14 MCP tools, CLI commands, security guardrails, and Win32 resource/handle
+Verifies ALL 15 MCP tools, CLI commands, security guardrails, and Win32 resource/handle
 stability against a live compiled WinForms state-oracle application ("WinSshGui-E2E-Oracle")
 that records actual GUI state mutations to disk so every assertion validates real UI changes.
 
@@ -40,7 +40,7 @@ def detect_repo_version(repo_root: Path) -> str:
         m = re.search(r'^VERSION\s*=\s*"([^"]+)"', cli_path.read_text(encoding="utf-8"), re.MULTILINE)
         if m:
             return m.group(1)
-    return "5.0.0"
+    return "5.2.0"
 
 ORACLE_APP_CS = r'''using System;
 using System.Collections.Generic;
@@ -1167,7 +1167,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
     }
 
     try:
-        # 1. Compile C# listener with /warn:4 /warnaserror (zero WPF refs, < 88 KB)
+        # 1. Compile C# listener with /warn:4 /warnaserror (zero WPF refs, <= 256 KB)
         csc = _find_csc()
         t0 = time.perf_counter()
         c1 = subprocess.run(
@@ -1189,10 +1189,10 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         }
         rec.record(
             "build_listener", "build",
-            c1.returncode == 0 and c1_out == "" and 0 < exe_bytes <= 88000,
+            c1.returncode == 0 and c1_out == "" and 0 < exe_bytes <= 262144,
             build_ms,
             {"exe_bytes": exe_bytes, "output": c1_out},
-            "" if (c1.returncode == 0 and c1_out == "" and exe_bytes <= 88000) else f"rc={c1.returncode} bytes={exe_bytes} out={c1_out}",
+            "" if (c1.returncode == 0 and c1_out == "" and exe_bytes <= 262144) else f"rc={c1.returncode} bytes={exe_bytes} out={c1_out}",
         )
         if c1.returncode != 0:
             raise RuntimeError(f"Listener build failed: {c1_out}")
@@ -1267,11 +1267,11 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         tools_list = (list_resp.get("result") or {}).get("tools") or []
         tool_names = [t["name"] for t in tools_list]
         rec.record(
-            "mcp_handshake_14_tools", "mcp_protocol",
+            "mcp_handshake_15_tools", "mcp_protocol",
             (init_resp.get("result") or {}).get("serverInfo", {}).get("version") == expected_version
             and (init_resp.get("result") or {}).get("protocolVersion") == "2025-03-26"
             and bool((init_resp.get("result") or {}).get("instructions"))
-            and len(tools_list) == 14
+            and len(tools_list) == 15
             and all(isinstance(t.get("annotations"), dict) for t in tools_list),
             init_ms + list_ms,
             {"tool_count": len(tools_list), "has_instructions": bool((init_resp.get("result") or {}).get("instructions")), "tools": tool_names, "serverInfo": (init_resp.get("result") or {}).get("serverInfo")},

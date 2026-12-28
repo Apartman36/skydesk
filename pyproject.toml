@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "skydesk"
-version = "5.1.0"
-description = "SkyDesk (formerly win-ssh-gui): Open-source native C# Windows 10/11 GUI bridge with optional System Tray control panel (local + SSH fleet, 0 pip deps), native CUIAutomation8 patterns + 32bpp DIB/PrintWindow, hardware kill-switch & Read-Only mode, CLI + 14/7/6-tool (full/core/realtime) MCP server"
+version = "5.2.0"
+description = "SkyDesk (formerly win-ssh-gui): 218 KB native C# Windows 10/11 GUI MCP & CLI driver with Fluent 2 Tray GUI (local + SSH fleet, 0 pip deps), CUIAutomation8 + win_gui_launch, hardware kill-switch & 5 model-tier MCP profiles (full/core/realtime/frontier/local-sgr)"
 readme = "README.md"
-license = {text = "MIT"}
-requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
 authors = [{name = "Antonii Sarychev"}]
 keywords = ["skydesk", "skydive", "mcp", "computer-use", "windows", "ssh", "ui-automation", "ai-agents"]
 dependencies = []

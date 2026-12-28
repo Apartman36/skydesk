@@ -46,13 +46,13 @@ class TestRecipesV310(unittest.TestCase):
         ok, blocks = self.mcp.dispatch_tool("win_gui_recipe", args)
         return ok, json.loads(blocks[0]["text"])
 
-    def test_default_recipes_disabled_keeps_14_tools_and_budget_under_16500(self):
+    def test_default_recipes_disabled_keeps_15_tools_and_budget_under_cap(self):
         self.mcp.configure_runtime(profile="full", recipes=False, read_only=False, disable_tools=set())
         active = self.mcp.get_active_tools()
-        self.assertEqual(len(active), 14)
+        self.assertEqual(len(active), 15)
         self.assertNotIn("win_gui_recipe", {t["name"] for t in active})
         ctx_chars = len(json.dumps(active, separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
-        self.assertLessEqual(ctx_chars, 16500)
+        self.assertLessEqual(ctx_chars, 19000)
 
         ok, meta = self._call({"mode": "list"})
         self.assertFalse(ok)
@@ -67,12 +67,12 @@ class TestRecipesV310(unittest.TestCase):
         env.pop("WIN_SSH_GUI_RECIPES", None)
         p = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=reqs, capture_output=True, text=True, check=True, env=env)
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
-        self.assertEqual(len(lines[0]["result"]["tools"]), 14)
+        self.assertEqual(len(lines[0]["result"]["tools"]), 15)
         self.assertEqual(lines[1]["error"]["code"], -32602)
 
     def test_recipes_schema_glama_a_and_no_output_schema(self):
         active = self.mcp.get_active_tools()
-        self.assertEqual(len(active), 15)
+        self.assertEqual(len(active), 16)
         rt = next(t for t in active if t["name"] == "win_gui_recipe")
         self.assertTrue(rt.get("title"))
         self.assertTrue(40 <= len(rt["description"]) <= 240)
@@ -358,7 +358,7 @@ class TestRecipesV310(unittest.TestCase):
             check=True,
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
-        self.assertEqual(len(lines[1]["result"]["tools"]), 15)
+        self.assertEqual(len(lines[1]["result"]["tools"]), 16)
         self.assertFalse(lines[2]["result"]["isError"])
         dry_meta = json.loads(lines[3]["result"]["content"][0]["text"])
         self.assertEqual(dry_meta["batch"]["expect_process"], "notepad")
@@ -377,7 +377,7 @@ class TestRecipesV310(unittest.TestCase):
             env=env,
         )
         t_names = [t["name"] for t in json.loads(p2.stdout.strip())["result"]["tools"]]
-        self.assertEqual(len(t_names), 15)
+        self.assertEqual(len(t_names), 16)
         self.assertIn("win_gui_recipe", t_names)
 
     def test_exact_placeholder_preserves_native_types_and_hardening_guards(self):

@@ -32,7 +32,7 @@ namespace WinSshGui
     {
         internal sealed class Entry
         {
-            public string Key, Json;
+            public string Key, Json, LiveJson;
             public int Sz;
             public long Touch;
             public DateTime Exp;
@@ -71,7 +71,7 @@ namespace WinSshGui
             }
             if (expired != null) for (int i = 0; i < expired.Count; i++) RemoveLocked(expired[i]);
 
-            while (_map.Count > MAX_ENTRIES || (_map.Count > 1 && _totB > MAX_CACHE_BYTES))
+            while (_map.Count > MAX_ENTRIES || (_map.Count > 0 && _totB > MAX_CACHE_BYTES))
             {
                 Entry victim = null;
                 foreach (Entry e in _map.Values)
@@ -114,6 +114,7 @@ namespace WinSshGui
                     lock (_lock)
                     {
                         if (inFlight.Comp && inFlight.Json != null) { cj = inFlight.Json; return true; }
+                        if (inFlight.LiveJson != null) { cj = inFlight.LiveJson; return true; }
                     }
                 }
             }
@@ -124,8 +125,18 @@ namespace WinSshGui
             if (entry == null) return;
             lock (_lock)
             {
+                int sz = jp != null ? jp.Length * 2 : 0;
+                if (sz > MAX_CACHE_BYTES / 2)
+                {
+                    // Oversized payload: deliver to any in-flight waiters without pinning in LOH cache
+                    entry.LiveJson = jp;
+                    Entry cur;
+                    if (_map.TryGetValue(entry.Key, out cur) && ReferenceEquals(cur, entry)) RemoveLocked(cur);
+                    entry.Done.Set();
+                    return;
+                }
                 entry.Json = jp;
-                entry.Sz = jp != null ? jp.Length * 2 : 0;
+                entry.Sz = sz;
                 entry.Touch = ++_tick;
                 entry.Exp = DateTime.UtcNow.AddSeconds(TTL_SECONDS);
                 entry.Comp = true;
@@ -166,7 +177,7 @@ namespace WinSshGui
                         int avail = _len - _pos;
                         int nl = Array.IndexOf(_buf, (byte)'\n', _pos, avail);
                         int copyLen = (nl >= 0) ? (nl - _pos) : avail;
-                        if (ms.Length + copyLen > maxB) throw new AgentException("request_too_large", "Request > 1 MB", maxB, 0);
+                        if (ms.Length + copyLen > maxB) throw new AgentException("request_too_large", "Request exceeds " + maxB + " bytes", maxB, 0);
                         ms.Write(_buf, _pos, copyLen);
                         if (nl >= 0)
                         {
@@ -212,6 +223,7 @@ namespace WinSshGui
         private static byte[] _tokB;
         private static readonly ReqDedupCache _reqDedup = new ReqDedupCache();
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+        private static readonly RNGCryptoServiceProvider SharedRng = new RNGCryptoServiceProvider();
 
         private static void Fail(Dictionary<string, object> resp, string code, string msg)
         {
@@ -335,7 +347,7 @@ namespace WinSshGui
         private static string RandHex(int nBytes)
         {
             byte[] buf = new byte[nBytes];
-            using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) rng.GetBytes(buf);
+            SharedRng.GetBytes(buf);
             return ToHex(buf, nBytes);
         }
 
@@ -361,16 +373,84 @@ namespace WinSshGui
             }
         }
 
+        private static string SerializeCompactDedupResponse(JavaScriptSerializer json, Dictionary<string, object> resp)
+        {
+            if (resp == null) return "{}";
+            var slim = new Dictionary<string, object>(resp.Count + 1);
+            bool omittedImg = false;
+            foreach (var kv in resp)
+            {
+                if (kv.Key == "image") { omittedImg = true; continue; }
+                slim[kv.Key] = kv.Value;
+            }
+            if (omittedImg) slim["image_omitted_on_replay"] = true;
+            string s = SerializeResponse(json, slim);
+            if (s.Length * 2 <= 65536) return s;
+
+            var tiny = new Dictionary<string, object>();
+            string[] keep = new string[] {
+                "ok", "action", "req_id", "locked", "error_code", "error", "exec_ms",
+                "frame_hash", "layout_hash", "steps_done", "completed_steps", "failed_step_index",
+                "pid", "exe", "state", "mode", "clipboard_len", "verified", "paused", "read_only"
+            };
+            for (int i = 0; i < keep.Length; i++)
+            {
+                object v;
+                if (resp.TryGetValue(keep[i], out v)) tiny[keep[i]] = v;
+            }
+            if (omittedImg) tiny["image_omitted_on_replay"] = true;
+            tiny["dedup_compacted"] = true;
+            return SerializeResponse(json, tiny);
+        }
+
         private static void WriteRawJsonLine(NetworkStream ns, string outJson)
         {
-            byte[] outBytes = Utf8.GetBytes(outJson + "\n");
-            ns.Write(outBytes, 0, outBytes.Length);
+            if (string.IsNullOrEmpty(outJson)) { ns.WriteByte(0x0A); return; }
+            int len = outJson.Length;
+            int maxBytes = Utf8.GetMaxByteCount(len);
+            if (maxBytes + 1 <= 32768)
+            {
+                byte[] buf = new byte[maxBytes + 1];
+                int n = Utf8.GetBytes(outJson, 0, len, buf, 0);
+                buf[n] = 0x0A;
+                ns.Write(buf, 0, n + 1);
+                return;
+            }
+            Encoder enc = Utf8.GetEncoder();
+            char[] cbuf = new char[8192];
+            byte[] bbuf = new byte[32768];
+            int offset = 0;
+            while (offset < len)
+            {
+                int cCount = Math.Min(cbuf.Length, len - offset);
+                outJson.CopyTo(offset, cbuf, 0, cCount);
+                offset += cCount;
+                bool isLast = (offset >= len);
+                int cOffset = 0;
+                while (true)
+                {
+                    int charsUsed, bytesUsed;
+                    bool completed;
+                    enc.Convert(cbuf, cOffset, cCount - cOffset, bbuf, 0, bbuf.Length - 1, isLast, out charsUsed, out bytesUsed, out completed);
+                    cOffset += charsUsed;
+                    if (isLast && completed && cOffset >= cCount)
+                    {
+                        bbuf[bytesUsed++] = 0x0A;
+                        ns.Write(bbuf, 0, bytesUsed);
+                        break;
+                    }
+                    if (bytesUsed > 0) ns.Write(bbuf, 0, bytesUsed);
+                    if (completed && cOffset >= cCount) break;
+                }
+            }
         }
 
         private static string MarkDeduplicatedJson(string cj)
         {
             if (string.IsNullOrEmpty(cj)) return cj;
             string s = cj.Trim();
+            if (s.IndexOf("\"deduplicated\":true", StringComparison.Ordinal) >= 0) return s;
+            if (s == "{}") return "{\"deduplicated\":true}";
             if (s.Length >= 2 && s[0] == '{' && s[s.Length - 1] == '}')
                 return s.Substring(0, s.Length - 1) + ",\"deduplicated\":true}";
             return s;

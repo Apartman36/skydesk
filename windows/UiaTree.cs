@@ -96,7 +96,11 @@ namespace WinSshGui
 
     internal static partial class Program
     {
-        private static readonly SemaphoreSlim _uiaGate = new SemaphoreSlim(2, 2);
+        private const int UIA_MAX_CONCURRENT = 4;
+        private const int UIA_MAX_HUNG_RECOVERIES = 8;
+        private static readonly SemaphoreSlim _uiaGate = new SemaphoreSlim(UIA_MAX_CONCURRENT, UIA_MAX_CONCURRENT);
+        private static int _uiaHungCount = 0;
+        internal static int HungUiaWorkerCount { get { return Interlocked.CompareExchange(ref _uiaHungCount, 0, 0); } }
         private static readonly Dictionary<int, string> InteractiveControlTypeIds;
         private static readonly HashSet<int> LeafControlTypeIds;
 
@@ -135,6 +139,7 @@ namespace WinSshGui
             public readonly List<Dictionary<string, object>> Res = new List<Dictionary<string, object>>();
             public bool Tr, To, SawDocument;
             public int InsideDocCount;
+            public bool WorkerFinished, GateReleased, MarkedHung;
             public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
         }
 
@@ -573,8 +578,17 @@ namespace WinSshGui
             catch (Exception) { }
             finally
             {
+                bool releaseGate = false;
+                bool decHung = false;
+                lock (job.Lk)
+                {
+                    job.WorkerFinished = true;
+                    if (!job.GateReleased) { job.GateReleased = true; releaseGate = true; }
+                    if (job.MarkedHung) { job.MarkedHung = false; decHung = true; }
+                }
                 job.Done.Set();
-                _uiaGate.Release();
+                if (releaseGate) _uiaGate.Release();
+                if (decHung) Interlocked.Decrement(ref _uiaHungCount);
             }
         }
 
@@ -609,9 +623,37 @@ namespace WinSshGui
                 }
                 UiaExtras jobEx = (ex != null) ? new UiaExtras { PatQuery = ex.PatQuery, PatRole = ex.PatRole, PatName = ex.PatName, AcquireInputLock = ex.AcquireInputLock, PwdOnly = ex.PwdOnly } : null;
                 UiaWalkJob job = new UiaWalkJob { Hwnd = hwnd, Pops = popupHwnds, MaxN = maxN, MaxD = maxD, ToMs = bud, Ex = jobEx };
-                ThreadPool.QueueUserWorkItem(RunUiaWalkWorker, job);
+                try { ThreadPool.QueueUserWorkItem(RunUiaWalkWorker, job); }
+                catch (Exception)
+                {
+                    _uiaGate.Release();
+                    throw;
+                }
                 bool aTimed, aTrunc;
-                if (!job.Done.Wait(bud)) { Interlocked.Exchange(ref job.Canc, 1); aTimed = true; aTrunc = true; }
+                if (!job.Done.Wait(bud))
+                {
+                    Interlocked.Exchange(ref job.Canc, 1);
+                    aTimed = true; aTrunc = true;
+                    // Brief grace window for cooperative cancellation before reclaiming a hung COM RPC slot
+                    if (!job.Done.Wait(150))
+                    {
+                        bool reclaimSlot = false;
+                        lock (job.Lk)
+                        {
+                            if (!job.WorkerFinished && !job.GateReleased)
+                            {
+                                int curHung = Interlocked.Increment(ref _uiaHungCount);
+                                job.MarkedHung = true;
+                                if (curHung <= UIA_MAX_HUNG_RECOVERIES)
+                                {
+                                    job.GateReleased = true;
+                                    reclaimSlot = true;
+                                }
+                            }
+                        }
+                        if (reclaimSlot) _uiaGate.Release();
+                    }
+                }
                 else { aTimed = job.To; aTrunc = job.Tr; }
                 List<Dictionary<string, object>> cur;
                 List<int[]> curPwds = null;
@@ -843,9 +885,27 @@ namespace WinSshGui
                     if (sleepMs > 0)
                     {
                         if (useWinEvents && (!winCondMatched || (string.IsNullOrEmpty(uiaText) && !frameChange && stableFrames < 2)))
-                            StaWorker.WaitWindowEventChange(evSeq, sleepMs);
+                        {
+                            int remEv = sleepMs;
+                            while (remEv > 0 && _running)
+                            {
+                                int chunk = remEv > 200 ? 200 : remEv;
+                                if (StaWorker.WaitWindowEventChange(evSeq, chunk)) break;
+                                remEv -= chunk;
+                                Win32.CheckHardwareKillSwitch();
+                            }
+                        }
                         else
-                            Thread.Sleep(sleepMs);
+                        {
+                            int remSl = sleepMs;
+                            while (remSl > 0 && _running)
+                            {
+                                int chunk = remSl > 50 ? 50 : remSl;
+                                Thread.Sleep(chunk);
+                                remSl -= chunk;
+                                Win32.CheckHardwareKillSwitch();
+                            }
+                        }
                     }
                 }
             }

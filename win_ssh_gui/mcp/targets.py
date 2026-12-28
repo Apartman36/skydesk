@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -100,8 +101,6 @@ def _validate_safe_path_str(
 
 
 def _check_path_ancestors_no_symlinks(path: Path, field_name: str) -> None:
-    import tempfile
-
     abs_p = Path(os.path.abspath(str(path)))
     if _is_reparse_or_symlink(abs_p):
         raise ValueError(f"Refusing symlink/junction {field_name}: {path}")
@@ -113,8 +112,11 @@ def _check_path_ancestors_no_symlinks(path: Path, field_name: str) -> None:
         except OSError:
             pass
     if sys.platform == "darwin":
-        for mac_root in ("/tmp", "/private/tmp", "/var", "/private/var"):
+        for mac_root in ("/tmp", "/private/tmp", "/var", "/private/var", "/etc", "/private/etc"):
             stop_roots.add(mac_root)
+    elif sys.platform.startswith("linux"):
+        for lin_root in ("/var/run", "/run"):
+            stop_roots.add(lin_root)
     lad = os.environ.get("LOCALAPPDATA", "")
     if lad:
         stop_roots.add(os.path.normcase(lad))
@@ -353,7 +355,7 @@ def _build_single_target_entry(
     )
     token_cache = explicit_token_cache or cli.default_token_cache_path(host, ssh_port, gui_port, remote_dir, token_name)
 
-    cp_raw = merged.get("control_persist", "120")
+    cp_raw = merged.get("control_persist", "300")
     if isinstance(cp_raw, bool):
         raise ValueError(f"Target {name!r}: control_persist must be a string or integer")
     control_persist = str(cp_raw).strip()
@@ -478,8 +480,6 @@ def close_target_clients() -> None:
     with _TARGET_CLIENTS_LOCK:
         clients = list(_TARGET_CLIENTS.values())
         _TARGET_CLIENTS.clear()
-    with _TARGET_LOCKS_GUARD:
-        _TARGET_EXEC_LOCKS.clear()
     for client in clients:
         try:
             client.close()

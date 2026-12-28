@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v5.1.0 - Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v5.2.0 - Lightweight native Windows GUI automation (local or over SSH).
 
-Zero-dependency Python 3 client that speaks newline-delimited JSON to a ~165 KB
+Zero-dependency Python 3 client that speaks newline-delimited JSON to a ~218 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
 interactive session — either directly over loopback TCP (`--local`, zero SSH)
 or tunneled over persistent `ssh -W 127.0.0.1:<gui_port>` with OpenSSH ControlMaster.
@@ -17,8 +17,10 @@ import platform
 import queue
 import re
 import secrets
+import select
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -29,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "5.1.0"
+VERSION = "5.2.0"
 SKYDESK_CONFIG_PATH = Path.home() / ".config" / "skydesk" / "config.json"
 LEGACY_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 DEFAULT_CONFIG_PATH = LEGACY_CONFIG_PATH
@@ -71,6 +73,67 @@ class UntrustedListenerError(RuntimeError):
 
 class UnauthorizedError(RuntimeError):
     """Raised when authentication with the listener fails."""
+
+
+class TruncatedFrameError(EOFError):
+    """Raised when transport hits EOF mid-frame (missing trailing newline)."""
+
+
+class TransportError(OSError):
+    """Structured transport error carrying an explicit error_code and retryable flag."""
+
+    def __init__(self, error_code: str, message: str, *, retryable: bool = True):
+        super().__init__(message)
+        self.error_code = error_code
+        self.retryable = bool(retryable)
+
+
+_SSH_CHANNEL_CONNECT_REFUSED_RE = re.compile(
+    r"(?:channel\s+\d+:\s*)?open failed:\s*connect failed|\bconnect failed\b.*connection refused",
+    re.IGNORECASE,
+)
+
+
+def _classify_ssh_error(err: str) -> tuple:
+    """Classify OpenSSH stderr/error text into (error_code, retryable, can_autostart_listener)."""
+    text = str(err or "").strip()
+    low = text.lower()
+    if (
+        "administratively prohibited" in low
+        or "allowtcpforwarding" in low
+        or "forwarding disabled" in low
+        or "tcp forwarding is disabled" in low
+    ):
+        return ("ssh_forwarding_disabled", False, False)
+    if (
+        "permission denied" in low
+        or "host key verification failed" in low
+        or "remote host identification has changed" in low
+        or "too many authentication failures" in low
+        or "no mutual signature" in low
+    ):
+        return ("ssh_auth_failed", False, False)
+    if (
+        "ssh: connect to host" in low
+        or "no route to host" in low
+        or "could not resolve hostname" in low
+        or "name or service not known" in low
+        or "temporary failure in name resolution" in low
+        or "network is unreachable" in low
+        or "kex_exchange_identification" in low
+        or "connection closed by" in low
+        or "connection reset" in low
+        or "broken pipe" in low
+        or "mux_client" in low
+        or "control socket" in low
+        or ("connect to host" in low and ("connection refused" in low or "timed out" in low))
+    ):
+        return ("transport_unreachable", True, False)
+    if _SSH_CHANNEL_CONNECT_REFUSED_RE.search(text):
+        return ("listener_down", True, True)
+    if "connection timed out" in low or "timed out" in low:
+        return ("transport_unreachable", True, False)
+    return ("transport_unreachable", True, False)
 
 
 def _is_windows() -> bool:
@@ -220,8 +283,11 @@ def _ensure_path_no_reparse_points(path: Path) -> None:
         except Exception:
             pass
     if sys.platform == "darwin":
-        for mac_root in ("/tmp", "/private/tmp", "/var", "/private/var"):
+        for mac_root in ("/tmp", "/private/tmp", "/var", "/private/var", "/etc", "/private/etc"):
             stop_roots.add(mac_root)
+    elif sys.platform.startswith("linux"):
+        for lin_root in ("/var/run", "/run"):
+            stop_roots.add(lin_root)
     lad = os.environ.get("LOCALAPPDATA", "")
     if lad:
         stop_roots.add(os.path.normcase(lad))
@@ -238,10 +304,115 @@ def _ensure_path_no_reparse_points(path: Path) -> None:
         checked += 1
 
 
+def _is_wsl() -> bool:
+    if os.name == "nt" or not sys.platform.startswith("linux"):
+        return False
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    try:
+        ver = Path("/proc/version").read_text(encoding="utf-8", errors="replace").lower()
+        return ("microsoft" in ver) or ("wsl" in ver)
+    except OSError:
+        return False
+
+
+def _win_path_to_wsl(win_path: str) -> str:
+    raw = str(win_path or "").strip().strip('"')
+    if not raw or raw.startswith("%"):
+        return ""
+    if raw.startswith("/"):
+        return raw
+    if shutil.which("wslpath"):
+        try:
+            res = subprocess.run(
+                ["wslpath", "-u", raw],
+                capture_output=True,
+                timeout=2.0,
+            )
+            if res.returncode == 0:
+                out = res.stdout.decode("utf-8", errors="replace").strip()
+                if out:
+                    return out
+        except Exception:
+            pass
+    m = re.match(r"^([A-Za-z]):[/\\](.*)$", raw)
+    if m:
+        drive = m.group(1).lower()
+        rest = m.group(2).replace("\\", "/")
+        return f"/mnt/{drive}/{rest}"
+    return ""
+
+
+def _discover_wsl_local_dir(token_name: str = "win-ssh-gui.token") -> str:
+    """Discover %LOCALAPPDATA%\\win-ssh-gui from inside WSL2 via wslvar, cmd.exe, or /mnt/c/Users."""
+    if not _is_wsl():
+        return ""
+    win_lad = ""
+    if shutil.which("wslvar"):
+        try:
+            res = subprocess.run(["wslvar", "LOCALAPPDATA"], capture_output=True, timeout=2.0)
+            if res.returncode == 0:
+                win_lad = res.stdout.decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+    if not win_lad and shutil.which("cmd.exe"):
+        try:
+            res = subprocess.run(
+                ["cmd.exe", "/c", "echo", "%LOCALAPPDATA%"],
+                capture_output=True,
+                timeout=2.0,
+            )
+            if res.returncode == 0:
+                cand_out = res.stdout.decode("utf-8", errors="replace").strip()
+                if cand_out and cand_out != "%LOCALAPPDATA%":
+                    win_lad = cand_out
+        except Exception:
+            pass
+    if win_lad:
+        wsl_lad = _win_path_to_wsl(win_lad)
+        if wsl_lad:
+            return str(Path(wsl_lad) / "win-ssh-gui")
+
+    users_root = Path("/mnt/c/Users")
+    if users_root.is_dir():
+        skip_names = {"public", "default", "default user", "all users"}
+        cur_user = os.environ.get("USER", "").strip().lower()
+        with_token = []
+        existing_dirs = []
+        try:
+            entries = sorted(users_root.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.name.lower() in skip_names or not entry.is_dir():
+                continue
+            cand = entry / "AppData" / "Local" / "win-ssh-gui"
+            if cand.is_dir():
+                existing_dirs.append((entry.name.lower(), cand))
+                if (cand / token_name).is_file():
+                    with_token.append((entry.name.lower(), cand))
+        for pool in (with_token, existing_dirs):
+            if not pool:
+                continue
+            if cur_user:
+                for uname, cand in pool:
+                    if uname == cur_user:
+                        return str(cand)
+            if len(pool) == 1:
+                return str(pool[0][1])
+            if pool is with_token:
+                return str(pool[0][1])
+    return ""
+
+
 def default_local_dir() -> str:
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     if local_app_data:
         return str(Path(local_app_data) / "win-ssh-gui")
+    if _is_wsl():
+        wsl_dir = _discover_wsl_local_dir()
+        if wsl_dir:
+            return wsl_dir
     return str(Path.home() / ".win-ssh-gui")
 
 
@@ -401,7 +572,7 @@ def load_config(args) -> dict:
         "exe_name": pick(getattr(args, "exe_name", ""), "EXE_NAME", "exe_name", "win-ssh-gui.exe"),
         "token_name": token_name,
         "token_cache": token_cache,
-        "control_persist": str(pick(None, "CONTROL_PERSIST", "control_persist", "120")),
+        "control_persist": str(pick(None, "CONTROL_PERSIST", "control_persist", "300")),
         "human": normalize_human_profile(pick(getattr(args, "human", ""), "HUMAN", "human", "off"), default="off"),
     })
 
@@ -464,54 +635,113 @@ def _ensure_secure_socket_dir(base: Path) -> bool:
 _CONTROL_PATH_MAX_EXPANDED_BYTES = 84
 
 
-def _control_dir_fits_unix_path(base: Path) -> bool:
-    """Ensure base + '/%C' (40-char hash) leaves headroom for OpenSSH 17B atomic bind suffix under 104B macOS / 108B Linux sun_path."""
-    expanded = f"{base}/{'0' * 40}"
+def _control_key_tag(key: str = "") -> str:
+    raw = str(key or "").strip()
+    if not raw:
+        return ""
+    norm = os.path.abspath(os.path.expanduser(raw))
+    return "-" + hashlib.sha256(norm.encode("utf-8")).hexdigest()[:6]
+
+
+def _control_dir_fits_unix_path(base: Path, suffix_extra: int = 0) -> bool:
+    """Ensure base + '/%C<tag>' (40-char hash + optional key tag) leaves headroom for OpenSSH 17B atomic bind suffix under 104B macOS / 108B Linux sun_path."""
+    expanded = f"{base}/{'0' * (40 + max(0, int(suffix_extra)))}"
     return len(expanded.encode("utf-8")) <= _CONTROL_PATH_MAX_EXPANDED_BYTES
 
 
-def control_socket_path() -> str:
+def control_socket_path(key: str = "") -> str:
     global _FALLBACK_SOCK_DIR
+    key_tag = _control_key_tag(key)
+    extra = len(key_tag)
+    sock_name = f"%C{key_tag}"
     xdg = os.environ.get("XDG_RUNTIME_DIR", "")
     if xdg:
         base = Path(xdg) / "wsg"
-        if _control_dir_fits_unix_path(base) and _ensure_secure_socket_dir(base):
-            return str(base / "%C")
+        if _control_dir_fits_unix_path(base, extra) and _ensure_secure_socket_dir(base):
+            return str(base / sock_name)
     uid = os.getuid() if hasattr(os, "getuid") else 0
     base = Path(tempfile.gettempdir()) / f"wsg-{uid}"
-    if _control_dir_fits_unix_path(base) and _ensure_secure_socket_dir(base):
-        return str(base / "%C")
+    if _control_dir_fits_unix_path(base, extra) and _ensure_secure_socket_dir(base):
+        return str(base / sock_name)
     tmp_root = Path("/tmp")
     if os.name != "nt" and tmp_root.is_dir():
         base_tmp = tmp_root / f"wsg-{uid}"
-        if _control_dir_fits_unix_path(base_tmp) and _ensure_secure_socket_dir(base_tmp):
-            return str(base_tmp / "%C")
-    if _FALLBACK_SOCK_DIR is not None and _control_dir_fits_unix_path(_FALLBACK_SOCK_DIR) and _ensure_secure_socket_dir(_FALLBACK_SOCK_DIR):
-        return str(_FALLBACK_SOCK_DIR / "%C")
+        if _control_dir_fits_unix_path(base_tmp, extra) and _ensure_secure_socket_dir(base_tmp):
+            return str(base_tmp / sock_name)
+    if _FALLBACK_SOCK_DIR is not None and _control_dir_fits_unix_path(_FALLBACK_SOCK_DIR, extra) and _ensure_secure_socket_dir(_FALLBACK_SOCK_DIR):
+        return str(_FALLBACK_SOCK_DIR / sock_name)
     mkdtemp_kw = {"prefix": f"wsg-{uid}-"}
-    if os.name != "nt" and tmp_root.is_dir() and not _control_dir_fits_unix_path(Path(tempfile.gettempdir()) / f"wsg-{uid}-xxxxxxxx"):
+    if os.name != "nt" and tmp_root.is_dir() and not _control_dir_fits_unix_path(Path(tempfile.gettempdir()) / f"wsg-{uid}-xxxxxxxx", extra):
         mkdtemp_kw["dir"] = str(tmp_root)
     secure_dir = Path(tempfile.mkdtemp(**mkdtemp_kw))
     os.chmod(secure_dir, 0o700)
     _FALLBACK_SOCK_DIR = secure_dir
-    return str(secure_dir / "%C")
+    return str(secure_dir / sock_name)
 
 
 def ssh_opts(cfg: dict, for_scp: bool = False) -> list:
     opts = [
         "-o", "BatchMode=yes",
         "-o", "ConnectTimeout=6",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "ClearAllForwardings=yes",
+        "-o", "ForwardAgent=no",
+        "-o", "ForwardX11=no",
     ]
     if os.name != "nt":
         opts += [
             "-o", "ControlMaster=auto",
-            "-o", f"ControlPath={control_socket_path()}",
+            "-o", f"ControlPath={control_socket_path(cfg.get('key', ''))}",
             "-o", f"ControlPersist={cfg['control_persist']}",
         ]
     if cfg["key"]:
         opts += ["-i", os.path.expanduser(cfg["key"])]
     opts += ["-P" if for_scp else "-p", str(cfg["ssh_port"])]
     return opts
+
+
+def _evict_control_master(cfg: dict, timeout: float = 1.5) -> None:
+    """Tear down a zombie/dead OpenSSH ControlMaster so subsequent calls reconnect cleanly."""
+    if os.name == "nt" or not cfg or cfg.get("local") or not cfg.get("host"):
+        return
+    cpath = control_socket_path(cfg.get("key", ""))
+    cmd = [
+        "ssh",
+        "-O", "exit",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=2",
+        "-o", f"ControlPath={cpath}",
+        "-p", str(cfg["ssh_port"]),
+    ]
+    if cfg.get("key"):
+        cmd += ["-i", os.path.expanduser(cfg["key"])]
+    cmd += ["--", cfg["host"]]
+    try:
+        res = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            creationflags=_win_creationflags(),
+        )
+        if res.returncode != 0 and res.stderr:
+            err_txt = res.stderr.decode("utf-8", errors="replace")
+            m = re.search(r"Control socket connect\(([^)]+)\):\s*Connection refused", err_txt, re.IGNORECASE)
+            if m:
+                stale_sock = Path(m.group(1))
+                try:
+                    expected_dir = os.path.normcase(str(Path(cpath).parent.resolve()))
+                    actual_dir = os.path.normcase(str(stale_sock.parent.resolve()))
+                    if actual_dir == expected_dir:
+                        st = os.lstat(stale_sock)
+                        if stat.S_ISSOCK(st.st_mode):
+                            os.unlink(stale_sock)
+                except OSError:
+                    pass
+    except Exception:
+        pass
 
 
 def write_private_file(path: Path, data: bytes, chmod_parent: bool = False) -> None:
@@ -558,6 +788,12 @@ def fetch_local_token(cfg: dict) -> str:
         ssh_fallback = Path.home() / ".ssh" / cfg["token_name"]
         if ssh_fallback.exists() or _is_reparse_or_symlink(ssh_fallback):
             return _read_regular_token_file(ssh_fallback)
+        if _is_wsl():
+            wsl_dir = _discover_wsl_local_dir(cfg["token_name"])
+            if wsl_dir:
+                wsl_tok = Path(wsl_dir) / cfg["token_name"]
+                if wsl_tok != primary and (wsl_tok.exists() or _is_reparse_or_symlink(wsl_tok)):
+                    return _read_regular_token_file(wsl_tok)
     raise FileNotFoundError(f"Local token file not found: {primary}")
 
 
@@ -577,22 +813,45 @@ def fetch_token(cfg: dict, refresh: bool = False) -> str:
     tok_name = cfg["token_name"]
     ps = f"$p = Join-Path (Join-Path $env:USERPROFILE '{rdir}') '{tok_name}'; if (Test-Path $p) {{ Get-Content $p -Raw -Encoding UTF8 }}"
     enc = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
-    res = subprocess.run(
-        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc}"],
-        capture_output=True,
-        timeout=12,
-        creationflags=_win_creationflags(),
-    )
+    try:
+        res = subprocess.run(
+            ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {enc}"],
+            capture_output=True,
+            timeout=12,
+            creationflags=_win_creationflags(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        _evict_control_master(cfg)
+        raise TransportError(
+            "transport_unreachable",
+            f"SSH timed out while reading remote token from {cfg['host']}",
+            retryable=True,
+        ) from exc
+    stderr_txt = res.stderr.decode("utf-8", errors="replace").strip() if res.stderr else ""
+    if res.returncode != 0:
+        code, retryable, _ = _classify_ssh_error(stderr_txt)
+        if code == "transport_unreachable":
+            _evict_control_master(cfg)
+        detail = stderr_txt or f"exit code {res.returncode}"
+        raise TransportError(
+            code,
+            f"Failed to read remote token from {rdir}\\{tok_name} via SSH: {detail}",
+            retryable=retryable,
+        )
     tok = res.stdout.decode("utf-8", errors="replace").strip()
     if len(tok) < 16:
-        raise RuntimeError(f"Failed to read remote token from {rdir}\\{tok_name}")
+        detail = f": {stderr_txt}" if stderr_txt else ""
+        raise RuntimeError(f"Failed to read remote token from {rdir}\\{tok_name}{detail}")
     write_private_file(cache_path, (tok + "\n").encode("utf-8"), chmod_parent=True)
     return tok
 
 
 def start_remote_listener(cfg: dict) -> None:
+    task_ps = cfg["task_name"].replace("'", "''")
+    ps = f"& schtasks.exe /Run /TN '{task_ps}'; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
+    enc = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
     res = subprocess.run(
-        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"schtasks /Run /TN \"{cfg['task_name']}\""],
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {enc}"],
         capture_output=True,
         timeout=12,
         creationflags=_win_creationflags(),
@@ -802,11 +1061,52 @@ def estimate_batch_timeout(steps: list, human: str = "off", pace_ms: int = 0) ->
     return max(20, int(total_ms / 1000.0) + 15)
 
 
+def _terminate_proc_group(proc, term_timeout: float = 0.2, kill_timeout: float = 0.2) -> None:
+    """Terminate subprocess (and its own process group on POSIX when it is a session leader)."""
+    if proc is None:
+        return
+    if proc.poll() is not None:
+        return
+    pgid = None
+    if os.name != "nt" and hasattr(os, "killpg") and hasattr(os, "getpgid"):
+        pid = getattr(proc, "pid", None)
+        if isinstance(pid, int) and pid > 0:
+            try:
+                cur_pgid = os.getpgid(pid)
+                if cur_pgid == pid:
+                    pgid = cur_pgid
+            except OSError:
+                pass
+    try:
+        if pgid is not None:
+            os.killpg(pgid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=term_timeout)
+        return
+    except Exception:
+        pass
+    try:
+        if pgid is not None:
+            os.killpg(pgid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=kill_timeout)
+    except Exception:
+        pass
+
+
 class _PipeStreamReader:
     """Cross-platform non-blocking bounded line reader for subprocess stdout pipes.
 
-    Supports cooperative cancellation (`close()`) so abandoned timeouts never
-    deadlock the background pump thread on a full queue.
+    Supports cooperative cancellation (`close()`) via `select.poll()` on POSIX so
+    abandoned timeouts or inherited `ProxyCommand` FDs never deadlock or leak threads.
     """
 
     def __init__(self, stream):
@@ -824,8 +1124,24 @@ class _PipeStreamReader:
         except Exception:
             self._put_eof()
             return
+        poller = None
+        if os.name != "nt" and hasattr(select, "poll"):
+            try:
+                poller = select.poll()
+                poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+            except (OSError, ValueError, TypeError):
+                poller = None
         try:
             while not self._closed.is_set():
+                if poller is not None:
+                    try:
+                        events = poller.poll(100)
+                    except InterruptedError:
+                        continue
+                    except (OSError, ValueError):
+                        break
+                    if not events:
+                        continue
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
@@ -914,8 +1230,24 @@ class _StderrDrainer:
             fd = self._stream.fileno()
         except Exception:
             return
+        poller = None
+        if os.name != "nt" and hasattr(select, "poll"):
+            try:
+                poller = select.poll()
+                poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+            except (OSError, ValueError, TypeError):
+                poller = None
         try:
             while not self._closed.is_set():
+                if poller is not None:
+                    try:
+                        events = poller.poll(100)
+                    except InterruptedError:
+                        continue
+                    except (OSError, ValueError):
+                        break
+                    if not events:
+                        continue
                 chunk = os.read(fd, 8192)
                 if not chunk:
                     break
@@ -944,9 +1276,12 @@ class _StderrDrainer:
 class PersistentClient:
     """Thread-safe keep-alive NDJSON client for local TCP and persistent SSH -W."""
 
+    _RECONNECT_BACKOFF_DELAYS = (0.2, 0.5, 1.0)
+
     def __init__(self):
         self._lock = threading.Lock()
         self._endpoint_key = None
+        self._cfg = None
         self._mode = None
         self._sock = None
         self._sock_buf = bytearray()
@@ -968,11 +1303,13 @@ class PersistentClient:
     def _make_endpoint_key(cfg: dict) -> tuple:
         if cfg.get("local"):
             return ("local", int(cfg["gui_port"]), str(local_token_path(cfg)))
+        raw_key = str(cfg.get("key", "") or "").strip()
+        norm_key = os.path.abspath(os.path.expanduser(raw_key)) if raw_key else ""
         return (
             "ssh",
             cfg["host"],
             str(cfg["ssh_port"]),
-            cfg.get("key", ""),
+            norm_key,
             int(cfg["gui_port"]),
             cfg["remote_dir"],
             cfg["token_name"],
@@ -982,7 +1319,10 @@ class PersistentClient:
         with self._lock:
             self._close_unlocked()
 
-    def _close_unlocked(self) -> None:
+    def _close_unlocked(self, evict_master: bool = False) -> None:
+        prev_mode = self._mode
+        prev_cfg = self._cfg
+
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -998,6 +1338,8 @@ class PersistentClient:
 
         if reader is not None:
             reader.close()
+        if drainer is not None:
+            drainer.close()
 
         if self._proc is not None:
             proc = self._proc
@@ -1007,18 +1349,7 @@ class PersistentClient:
                     proc.stdin.close()
             except OSError:
                 pass
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=1.0)
-            except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=0.5)
-                except Exception:
-                    pass
+            _terminate_proc_group(proc, term_timeout=0.3, kill_timeout=0.2)
             if reader is not None:
                 reader.close(join_timeout=0.2)
             if drainer is not None:
@@ -1033,13 +1364,15 @@ class PersistentClient:
                     proc.stderr.close()
                 except OSError:
                     pass
-        else:
-            if drainer is not None:
-                drainer.close()
+
         self._authed = False
         self._legacy_v1 = False
         self._endpoint_key = None
+        self._cfg = None
         self._mode = None
+
+        if evict_master and prev_mode == "ssh" and prev_cfg is not None:
+            _evict_control_master(prev_cfg)
 
     def _write_raw(self, raw: bytes) -> None:
         if self._mode == "local":
@@ -1089,31 +1422,69 @@ class PersistentClient:
 
     @staticmethod
     def _first_line(raw: bytes) -> str:
-        lines = raw.decode("utf-8", errors="replace").strip().splitlines()
-        return lines[0] if lines else ""
+        """Extract first trimmed line using byte indices (avoids 3x decode/strip/splitlines copies)."""
+        n = len(raw)
+        start = 0
+        while start < n and raw[start] in (32, 9, 13, 10):
+            start += 1
+        if start >= n:
+            return ""
+        nl = raw.find(b"\n", start)
+        end = nl if nl >= 0 else n
+        while end > start and raw[end - 1] in (32, 9, 13):
+            end -= 1
+        return raw[start:end].decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _parse_json_line(raw: bytes) -> dict:
+        """Parse a single NDJSON bytes frame directly via json.loads(bytes) with zero full-buffer copies."""
+        if not raw:
+            raise EOFError("Empty response from listener")
+        if not raw.endswith(b"\n"):
+            raise TruncatedFrameError("Truncated JSON frame (EOF before newline)")
+        n = len(raw)
+        start = 0
+        while start < n and raw[start] in (32, 9, 13, 10):
+            start += 1
+        if start >= n:
+            raise EOFError("Empty response from listener")
+        nl = raw.find(b"\n", start)
+        if nl == n - 1 and start == 0 and not raw.startswith(b"\xef\xbb\xbf"):
+            try:
+                parsed = json.loads(raw)
+            except UnicodeDecodeError:
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
+        else:
+            if raw.startswith(b"\xef\xbb\xbf", start):
+                start += 3
+            end = nl if nl >= 0 else n
+            view = raw[start:end]
+            try:
+                parsed = json.loads(view)
+            except UnicodeDecodeError:
+                parsed = json.loads(view.decode("utf-8", errors="replace"))
+        if not isinstance(parsed, dict):
+            raise TruncatedFrameError("Unexpected non-object JSON frame from listener")
+        return parsed
 
     def _collect_ssh_stderr(self) -> str:
+        """Collect SSH stderr within a tight bounded budget (<=0.45s) without leaking FDs/threads."""
         proc = self._proc
         if proc is None or proc.stderr is None:
             return ""
-        try:
-            proc.wait(timeout=0.3)
-        except Exception:
+        if proc.poll() is None:
             try:
-                proc.terminate()
-                proc.wait(timeout=0.5)
+                proc.wait(timeout=0.1)
             except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=0.5)
-                except Exception:
-                    pass
+                _terminate_proc_group(proc, term_timeout=0.15, kill_timeout=0.1)
         if self._stderr_drainer is not None:
-            return self._stderr_drainer.collect(join_timeout=0.5)
+            err = self._stderr_drainer.collect(join_timeout=0.1)
+            self._stderr_drainer.close(join_timeout=0.1)
+            return err
         if proc.poll() is None:
             return ""
         try:
-            data = proc.stderr.read()
+            data = proc.stderr.read(65536)
             if data:
                 return data.decode("utf-8", errors="replace").strip()
         except Exception:
@@ -1124,7 +1495,14 @@ class PersistentClient:
         self._close_unlocked()
         if cfg.get("local"):
             conn_timeout = min(5.0, float(timeout))
-            sock = socket.create_connection(("127.0.0.1", int(cfg["gui_port"])), timeout=conn_timeout)
+            try:
+                sock = socket.create_connection(("127.0.0.1", int(cfg["gui_port"])), timeout=conn_timeout)
+            except (socket.timeout, TimeoutError) as exc:
+                raise TransportError(
+                    "transport_unreachable",
+                    f"Local connect timed out on 127.0.0.1:{cfg['gui_port']}",
+                    retryable=True,
+                ) from exc
             try:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
@@ -1133,47 +1511,69 @@ class PersistentClient:
             self._mode = "local"
         else:
             cmd = ["ssh", "-T"] + ssh_opts(cfg) + ["-W", f"127.0.0.1:{cfg['gui_port']}", "--", cfg["host"]]
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=_win_creationflags(),
-            )
+            popen_kw = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "creationflags": _win_creationflags(),
+            }
+            if os.name != "nt":
+                popen_kw["start_new_session"] = True
+            proc = subprocess.Popen(cmd, **popen_kw)
             self._proc = proc
             self._proc_reader = _PipeStreamReader(proc.stdout)
             self._stderr_drainer = _StderrDrainer(proc.stderr)
             self._mode = "ssh"
+        self._cfg = dict(cfg)
         self._endpoint_key = self._make_endpoint_key(cfg)
 
-    def _authenticate(self, cfg: dict, token: str, timeout: float) -> None:
+    def _authenticate(self, cfg: dict, token: str, timeout: float, pipelined_req: bytes = b"") -> bytes:
+        """Perform v2 mutual HMAC handshake, optionally pipelining `auth` + first request (3 RTTs)."""
         nonce = secrets.token_hex(16)
         chal = (json.dumps({"action": "auth_challenge", "nonce": nonce, "keep_alive": True}) + "\n").encode("utf-8")
         try:
             self._write_raw(chal)
             raw_chal = self._read_line(timeout=min(10.0, float(timeout)))
-        except (TimeoutError, socket.timeout):
-            self._close_unlocked()
+        except (TimeoutError, socket.timeout) as exc:
+            is_ssh = (self._mode == "ssh")
+            err_detail = self._collect_ssh_stderr() if is_ssh else ""
+            self._close_unlocked(evict_master=is_ssh)
+            if is_ssh:
+                if err_detail:
+                    code, retryable, _ = _classify_ssh_error(err_detail)
+                    raise TransportError(code, err_detail, retryable=retryable) from exc
+                raise TransportError(
+                    "transport_unreachable",
+                    f"SSH handshake timed out connecting to {cfg['host']}",
+                    retryable=True,
+                ) from exc
             raise
         except (BrokenPipeError, ConnectionResetError, OSError) as exc:
-            err_detail = self._collect_ssh_stderr() if self._mode == "ssh" else str(exc)
+            is_ssh = (self._mode == "ssh")
+            err_detail = self._collect_ssh_stderr() if is_ssh else str(exc)
+            if is_ssh:
+                code, retryable, _ = _classify_ssh_error(err_detail or str(exc))
+                self._close_unlocked(evict_master=(code == "transport_unreachable"))
+                raise TransportError(code, err_detail or str(exc), retryable=retryable) from exc
             self._close_unlocked()
-            raise ConnectionRefusedError(err_detail or str(exc))
+            raise ConnectionRefusedError(err_detail or str(exc)) from exc
         if not raw_chal:
-            err_detail = self._collect_ssh_stderr() if self._mode == "ssh" else ""
+            is_ssh = (self._mode == "ssh")
+            err_detail = self._collect_ssh_stderr() if is_ssh else ""
+            if is_ssh:
+                if err_detail:
+                    code, retryable, _ = _classify_ssh_error(err_detail)
+                    self._close_unlocked(evict_master=(code == "transport_unreachable"))
+                    raise TransportError(code, err_detail, retryable=retryable)
+                self._close_unlocked(evict_master=True)
+                raise TransportError("transport_unreachable", "Empty SSH response during auth_challenge", retryable=True)
             self._close_unlocked()
-            if err_detail:
-                raise ConnectionRefusedError(err_detail)
             raise EOFError("Empty response during auth_challenge")
 
-        line = self._first_line(raw_chal)
-        if not line:
-            self._close_unlocked()
-            raise EOFError("Empty response during auth_challenge")
         try:
-            chal_resp = json.loads(line)
+            chal_resp = self._parse_json_line(raw_chal)
         except Exception:
-            self._close_unlocked()
+            self._close_unlocked(evict_master=(self._mode == "ssh"))
             raise
 
         if chal_resp.get("ok") and chal_resp.get("proof") and chal_resp.get("server_nonce"):
@@ -1185,27 +1585,54 @@ class PersistentClient:
                 )
             cli_proof = _hmac_hex(token, "wsg-cli:" + str(chal_resp["server_nonce"]))
             auth_req = (json.dumps({"action": "auth", "proof": cli_proof, "keep_alive": True}) + "\n").encode("utf-8")
+            wire_out = (auth_req + pipelined_req) if pipelined_req else auth_req
             try:
-                self._write_raw(auth_req)
+                self._write_raw(wire_out)
                 raw_auth = self._read_line(timeout=min(10.0, float(timeout)))
-            except Exception:
-                self._close_unlocked()
+            except (TimeoutError, socket.timeout):
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
                 raise
-            auth_line = self._first_line(raw_auth) if raw_auth else ""
-            if not auth_line:
-                self._close_unlocked()
+            except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+                is_ssh = (self._mode == "ssh")
+                err_detail = self._collect_ssh_stderr() if is_ssh else str(exc)
+                self._close_unlocked(evict_master=is_ssh)
+                if is_ssh:
+                    code, retryable, _ = _classify_ssh_error(err_detail or str(exc))
+                    raise TransportError(code, err_detail or str(exc), retryable=retryable) from exc
+                raise
+            except Exception:
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
+                raise
+            if not raw_auth:
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
                 raise EOFError("Empty response during auth")
             try:
-                auth_resp = json.loads(auth_line)
+                auth_resp = self._parse_json_line(raw_auth)
             except Exception:
-                self._close_unlocked()
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
                 raise
             if not auth_resp.get("ok"):
                 self._close_unlocked()
                 raise UnauthorizedError(auth_resp.get("error") or "Unauthorized")
             self._authed = True
             self._legacy_v1 = False
-            return
+            if pipelined_req:
+                try:
+                    raw_resp = self._read_line(timeout=float(timeout))
+                except (TimeoutError, socket.timeout):
+                    self._close_unlocked(evict_master=(self._mode == "ssh"))
+                    raise
+                except (BrokenPipeError, ConnectionResetError, EOFError, OSError):
+                    self._close_unlocked(evict_master=(self._mode == "ssh"))
+                    raise
+                if not raw_resp:
+                    self._close_unlocked(evict_master=(self._mode == "ssh"))
+                    raise EOFError("Connection closed by listener")
+                if not raw_resp.endswith(b"\n"):
+                    self._close_unlocked(evict_master=(self._mode == "ssh"))
+                    raise TruncatedFrameError("Truncated JSON frame (EOF before newline)")
+                return raw_resp
+            return b""
 
         # Listener rejected auth_challenge (e.g. legacy v1.x listener or port-squatter)
         err_msg = str(chal_resp.get("error") or "")
@@ -1219,7 +1646,7 @@ class PersistentClient:
                 )
             self._close_unlocked()
             self._legacy_v1 = True
-            return
+            return b""
 
         self._close_unlocked()
         raise RuntimeError(err_msg or "Mutual auth handshake failed")
@@ -1227,25 +1654,40 @@ class PersistentClient:
     def send_local_oneshot_v1(self, port: int, req_obj: dict, timeout: float) -> dict:
         raw_req = (json.dumps(req_obj, ensure_ascii=False) + "\n").encode("utf-8")
         raw_resp = _send_local_tcp_raw(port, raw_req, timeout=float(timeout))
-        out = raw_resp.decode("utf-8", errors="replace").strip()
-        if not out:
-            return {"ok": False, "error": f"Empty response from local listener on 127.0.0.1:{port}"}
-        line = out.splitlines()[0]
+        if not raw_resp:
+            return {
+                "ok": False,
+                "error_code": "transport_unreachable",
+                "retryable": True,
+                "error": f"Empty response from local listener on 127.0.0.1:{port}",
+            }
         try:
-            return json.loads(line)
+            return self._parse_json_line(raw_resp)
+        except TruncatedFrameError as exc:
+            return {"ok": False, "error_code": "truncated_frame", "retryable": True, "error": str(exc)}
+        except EOFError:
+            return {
+                "ok": False,
+                "error_code": "transport_unreachable",
+                "retryable": True,
+                "error": f"Empty response from local listener on 127.0.0.1:{port}",
+            }
         except json.JSONDecodeError:
-            return {"ok": False, "error": f"Invalid JSON: {line[:200]}"}
+            line = self._first_line(raw_resp)
+            return {"ok": False, "error_code": "truncated_frame", "retryable": True, "error": f"Truncated or invalid JSON: {line[:200]}"}
 
     def send_ssh_oneshot_v1(self, cfg: dict, req_obj: dict, timeout: float) -> tuple:
         raw_req = (json.dumps(req_obj, ensure_ascii=False) + "\n").encode("utf-8")
         cmd = ["ssh", "-T"] + ssh_opts(cfg) + ["-W", f"127.0.0.1:{cfg['gui_port']}", "--", cfg["host"]]
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=_win_creationflags(),
-        )
+        popen_kw = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "creationflags": _win_creationflags(),
+        }
+        if os.name != "nt":
+            popen_kw["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kw)
         reader = _PipeStreamReader(proc.stdout)
         drainer = _StderrDrainer(proc.stderr)
         raw_line = b""
@@ -1257,24 +1699,71 @@ class PersistentClient:
             raw_line = reader.readline(timeout=float(timeout), max_bytes=MAX_RESP_BYTES)
         finally:
             reader.close()
-            try:
-                proc.wait(timeout=1.5)
-            except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=0.5)
-                except Exception:
-                    pass
+            _terminate_proc_group(proc, term_timeout=0.3, kill_timeout=0.2)
             reader.close(join_timeout=0.2)
-            err = drainer.collect(join_timeout=0.5)
-            drainer.close()
-            for strm in (proc.stdout, proc.stderr):
-                if strm is not None:
-                    try:
-                        strm.close()
-                    except OSError:
-                        pass
+            err = drainer.collect(join_timeout=0.2)
+            drainer.close(join_timeout=0.1)
+            if proc.stdout is not None and not reader.is_alive():
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            if proc.stderr is not None and not drainer.is_alive():
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
         return raw_line, err, proc.returncode
+
+    def _send_v1_unlocked(self, cfg: dict, payload: dict, req_id: str, token: str, timeout: float) -> dict:
+        req_v1 = dict(payload)
+        req_v1["req_id"] = req_id
+        req_v1["token"] = token
+        if cfg.get("local"):
+            return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
+        raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
+        if not raw_line:
+            code, retryable, _ = _classify_ssh_error(err or f"No response (rc={rc})")
+            raise TransportError(code, err or f"No response (rc={rc})", retryable=retryable)
+        return self._parse_json_line(raw_line)
+
+    def _connect_and_send_pipelined_unlocked(
+        self,
+        cfg: dict,
+        payload: dict,
+        req_id: str,
+        raw_req: bytes,
+        token: str,
+        timeout: float,
+        *,
+        start_backoff_idx: int = 0,
+    ):
+        """Open transport, authenticate with pipelined request, and apply exponential backoff on transient SSH drops."""
+        is_ssh = not cfg.get("local")
+        delays = self._RECONNECT_BACKOFF_DELAYS if is_ssh else ()
+        deadline = time.monotonic() + max(1.0, float(timeout))
+        attempt_idx = start_backoff_idx
+        while True:
+            try:
+                self._open_transport(cfg, timeout)
+                raw_resp = self._authenticate(cfg, token, timeout, pipelined_req=raw_req)
+                if self._legacy_v1:
+                    return self._send_v1_unlocked(cfg, payload, req_id, token, timeout)
+                return raw_resp
+            except TransportError as exc:
+                if (
+                    is_ssh
+                    and exc.error_code == "transport_unreachable"
+                    and exc.retryable
+                    and attempt_idx < len(delays)
+                ):
+                    delay = delays[attempt_idx]
+                    attempt_idx += 1
+                    rem = deadline - time.monotonic()
+                    if rem > delay + 0.5:
+                        time.sleep(delay)
+                        continue
+                raise
 
     def send(self, cfg: dict, payload: dict, token: str, timeout: float) -> dict:
         key = self._make_endpoint_key(cfg)
@@ -1286,89 +1775,92 @@ class PersistentClient:
                 self._close_unlocked()
 
             if self._legacy_v1:
-                req_v1 = dict(payload)
-                req_v1["req_id"] = req_id
-                req_v1["token"] = token
-                if cfg.get("local"):
-                    return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
-                raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
-                line_v1 = self._first_line(raw_line) if raw_line else ""
-                if not line_v1:
-                    raise ConnectionRefusedError(err or f"No response (rc={rc})")
-                return json.loads(line_v1)
-
-            reused = False
-            if self._authed and (self._sock is not None or (self._proc is not None and self._proc.poll() is None)):
-                reused = True
-            else:
-                self._open_transport(cfg, timeout)
-                self._authenticate(cfg, token, timeout)
-                if self._legacy_v1:
-                    req_v1 = dict(payload)
-                    req_v1["req_id"] = req_id
-                    req_v1["token"] = token
-                    if cfg.get("local"):
-                        return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
-                    raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
-                    line_v1 = self._first_line(raw_line) if raw_line else ""
-                    if not line_v1:
-                        raise ConnectionRefusedError(err or f"No response (rc={rc})")
-                    return json.loads(line_v1)
+                return self._send_v1_unlocked(cfg, payload, req_id, token, timeout)
 
             req = dict(payload)
             req["req_id"] = req_id
             req["keep_alive"] = True
             raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
 
-            try:
-                self._write_raw(raw_req)
-                raw_resp = self._read_line(timeout=float(timeout))
-                if not raw_resp:
-                    raise EOFError("Connection closed by listener")
-            except (TimeoutError, socket.timeout):
-                # Never retry after a read timeout: the action may still be running under _inputLock
-                self._close_unlocked()
-                raise
-            except (BrokenPipeError, ConnectionResetError, EOFError, OSError):
-                # Only reconnect & retry once on write failure or EOF/reset BEFORE the first response byte
-                had_partial = self._has_partial_response_bytes()
-                if not reused or had_partial:
-                    self._close_unlocked()
-                    raise
+            reused = bool(
+                self._authed
+                and (self._sock is not None or (self._proc is not None and self._proc.poll() is None))
+            )
+
+            if reused:
                 try:
-                    self._open_transport(cfg, timeout)
-                    self._authenticate(cfg, token, timeout)
-                    if self._legacy_v1:
-                        req_v1 = dict(payload)
-                        req_v1["req_id"] = req_id
-                        req_v1["token"] = token
-                        if cfg.get("local"):
-                            return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
-                        raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
-                        line_v1 = self._first_line(raw_line) if raw_line else ""
-                        if not line_v1:
-                            raise ConnectionRefusedError(err or f"No response (rc={rc})")
-                        return json.loads(line_v1)
                     self._write_raw(raw_req)
                     raw_resp = self._read_line(timeout=float(timeout))
                     if not raw_resp:
-                        raise EOFError("Empty response after reconnect")
-                except Exception:
-                    self._close_unlocked()
+                        raise EOFError("Connection closed by listener")
+                    if not raw_resp.endswith(b"\n"):
+                        raise TruncatedFrameError("Truncated JSON frame (EOF before newline)")
+                except (TimeoutError, socket.timeout):
+                    # Never retry after a read timeout: the action may still be running under _inputLock
+                    self._close_unlocked(evict_master=(self._mode == "ssh"))
                     raise
-            except Exception:
-                self._close_unlocked()
-                raise
+                except TruncatedFrameError:
+                    self._close_unlocked(evict_master=(self._mode == "ssh"))
+                    raise
+                except (BrokenPipeError, ConnectionResetError, EOFError, OSError) as exc:
+                    # Only reconnect & retry once on write failure or EOF/reset BEFORE the first response byte
+                    had_partial = self._has_partial_response_bytes()
+                    is_ssh = (self._mode == "ssh")
+                    if had_partial:
+                        self._close_unlocked(evict_master=is_ssh)
+                        raise TruncatedFrameError("Truncated JSON frame (connection closed mid-frame)") from exc
+                    err_detail = self._collect_ssh_stderr() if is_ssh else ""
+                    dead_master = is_ssh and (
+                        bool(err_detail)
+                        or isinstance(exc, (BrokenPipeError, ConnectionResetError))
+                    )
+                    self._close_unlocked(evict_master=dead_master)
+                    start_idx = 0
+                    if dead_master and self._RECONNECT_BACKOFF_DELAYS:
+                        time.sleep(self._RECONNECT_BACKOFF_DELAYS[0])
+                        start_idx = 1
+                    try:
+                        result = self._connect_and_send_pipelined_unlocked(
+                            cfg, payload, req_id, raw_req, token, timeout, start_backoff_idx=start_idx
+                        )
+                        if isinstance(result, dict):
+                            return result
+                        raw_resp = result
+                    except Exception:
+                        self._close_unlocked(evict_master=(self._mode == "ssh"))
+                        raise
+                except Exception:
+                    self._close_unlocked(evict_master=(self._mode == "ssh"))
+                    raise
+            else:
+                try:
+                    result = self._connect_and_send_pipelined_unlocked(
+                        cfg, payload, req_id, raw_req, token, timeout
+                    )
+                    if isinstance(result, dict):
+                        return result
+                    raw_resp = result
+                except Exception:
+                    self._close_unlocked(evict_master=(self._mode == "ssh"))
+                    raise
 
-            line = self._first_line(raw_resp)
-            if not line:
-                self._close_unlocked()
-                raise EOFError("Empty response from listener")
             try:
-                resp = json.loads(line)
-            except json.JSONDecodeError:
-                self._close_unlocked()
-                return {"ok": False, "error": f"Invalid JSON: {line[:200]}"}
+                resp = self._parse_json_line(raw_resp)
+            except TruncatedFrameError:
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
+                raise
+            except EOFError:
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
+                raise
+            except json.JSONDecodeError as exc:
+                self._close_unlocked(evict_master=(self._mode == "ssh"))
+                snippet = self._first_line(raw_resp)[:200]
+                return {
+                    "ok": False,
+                    "error_code": "truncated_frame",
+                    "retryable": True,
+                    "error": f"Truncated or invalid JSON frame: {snippet} ({exc})",
+                }
 
             if payload.get("action") == "shutdown":
                 self._close_unlocked()
@@ -1468,15 +1960,24 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
                 fresh_tok = token
             if fresh_tok != token:
                 return send_request_local(cfg, payload, **retry_kw)
-        return {"ok": False, "error_code": "untrusted_listener", "error": str(exc)}
+        return {"ok": False, "error_code": "untrusted_listener", "retryable": False, "error": str(exc)}
     except UnauthorizedError:
         if retry_autostart:
-            return send_request_local(cfg, payload, **retry_kw)
-        return {"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}
+            try:
+                fresh_tok = fetch_local_token(cfg)
+            except Exception:
+                fresh_tok = token
+            if fresh_tok != token:
+                return send_request_local(cfg, payload, **retry_kw)
+        return {"ok": False, "error_code": "unauthorized", "retryable": False, "error": "Unauthorized"}
+    except TruncatedFrameError as exc:
+        return {"ok": False, "error_code": "truncated_frame", "retryable": True, "error": str(exc)}
+    except TransportError as exc:
+        return {"ok": False, "error_code": exc.error_code, "retryable": exc.retryable, "error": str(exc)}
     except (socket.timeout, TimeoutError):
-        return {"ok": False, "error_code": "read_timeout", "error": f"Request timed out after {timeout}s"}
+        return {"ok": False, "error_code": "read_timeout", "retryable": False, "error": f"Request timed out after {timeout}s"}
     except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error_code": "invalid_argument", "retryable": False, "error": str(exc)}
     except ConnectionRefusedError as exc:
         if retry_autostart and _is_windows():
             exe = local_exe_path(cfg)
@@ -1484,27 +1985,65 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
                 if cfg.get("auto_init"):
                     rc = _try_auto_init_local_once(cfg)
                     if rc != 0:
-                        return {"ok": False, "error": "Auto-init failed for local listener"}
+                        return {"ok": False, "error_code": "not_initialized", "retryable": False, "error": "Auto-init failed for local listener"}
                     return send_request_local(cfg, payload, **retry_kw)
                 return {
                     "ok": False,
                     "error_code": "not_initialized",
+                    "retryable": False,
                     "error": f"Local listener not built yet ({exe}). Run: win-ssh-gui init --local",
                 }
             try:
                 start_local_listener(cfg)
             except Exception as start_exc:
-                return {"ok": False, "error": str(start_exc)}
+                return {"ok": False, "error_code": "listener_down", "retryable": True, "error": str(start_exc)}
             return send_request_local(cfg, payload, **retry_kw)
-        return {"ok": False, "error": f"Local listener not reachable on 127.0.0.1:{cfg['gui_port']}: {exc}"}
-    except (EOFError, OSError) as exc:
-        return {"ok": False, "error": f"Local TCP error on 127.0.0.1:{cfg['gui_port']}: {exc}"}
+        return {
+            "ok": False,
+            "error_code": "listener_down",
+            "retryable": True,
+            "error": f"Local listener not reachable on 127.0.0.1:{cfg['gui_port']}: {exc}",
+        }
+    except (BrokenPipeError, ConnectionResetError, EOFError, OSError) as exc:
+        return {
+            "ok": False,
+            "error_code": "transport_unreachable",
+            "retryable": True,
+            "error": f"Local TCP error on 127.0.0.1:{cfg['gui_port']}: {exc}",
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
     if not resp.get("ok") and resp.get("error") == "Unauthorized" and retry_autostart:
-        return send_request_local(cfg, payload, **retry_kw)
+        try:
+            fresh_tok = fetch_local_token(cfg)
+        except Exception:
+            fresh_tok = token
+        if fresh_tok != token:
+            return send_request_local(cfg, payload, **retry_kw)
     return resp
+
+
+def _handle_ssh_listener_autostart(cfg: dict, payload: dict, retry_kw: dict) -> dict:
+    try:
+        start_remote_listener(cfg)
+    except subprocess.TimeoutExpired:
+        _evict_control_master(cfg)
+        return {
+            "ok": False,
+            "error_code": "transport_unreachable",
+            "retryable": True,
+            "error": f"SSH timed out while starting remote listener task {cfg['task_name']!r}",
+        }
+    except Exception as start_exc:
+        detail = str(start_exc)
+        code, retryable, _ = _classify_ssh_error(detail)
+        if code in ("ssh_auth_failed", "ssh_forwarding_disabled"):
+            return {"ok": False, "error_code": code, "retryable": retryable, "error": detail}
+        if code == "transport_unreachable" and ("ssh:" in detail.lower() or "timed out" in detail.lower() or "no route" in detail.lower() or "resolve hostname" in detail.lower()):
+            return {"ok": False, "error_code": code, "retryable": True, "error": detail}
+        return {"ok": False, "error_code": "listener_down", "retryable": True, "error": detail}
+    return send_request(cfg, payload, **retry_kw)
 
 
 def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout: int = 20, client=None) -> dict:
@@ -1522,8 +2061,21 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
 
     try:
         token = fetch_token(cfg)
+    except TransportError as exc:
+        return {"ok": False, "error_code": exc.error_code, "retryable": exc.retryable, "error": str(exc)}
+    except subprocess.TimeoutExpired:
+        _evict_control_master(cfg)
+        return {
+            "ok": False,
+            "error_code": "transport_unreachable",
+            "retryable": True,
+            "error": f"SSH timed out while reading remote token from {cfg['host']}",
+        }
+    except OSError as exc:
+        code, retryable, _ = _classify_ssh_error(str(exc))
+        return {"ok": False, "error_code": code, "retryable": retryable, "error": str(exc)}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error_code": "not_initialized", "retryable": False, "error": str(exc)}
 
     try:
         resp = active_client.send(cfg, payload, token=token, timeout=float(timeout))
@@ -1531,39 +2083,53 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
         if retry_autostart:
             try:
                 fetch_token(cfg, refresh=True)
+            except TransportError as fexc:
+                return {"ok": False, "error_code": fexc.error_code, "retryable": fexc.retryable, "error": str(fexc)}
             except Exception as fexc:
-                return {"ok": False, "error": str(fexc)}
+                return {"ok": False, "error_code": "transport_unreachable", "retryable": True, "error": str(fexc)}
             return send_request(cfg, payload, **retry_kw)
-        return {"ok": False, "error_code": "untrusted_listener", "error": str(exc)}
+        return {"ok": False, "error_code": "untrusted_listener", "retryable": False, "error": str(exc)}
     except UnauthorizedError:
         if retry_autostart:
             try:
                 fetch_token(cfg, refresh=True)
+            except TransportError as fexc:
+                return {"ok": False, "error_code": fexc.error_code, "retryable": fexc.retryable, "error": str(fexc)}
             except Exception as fexc:
-                return {"ok": False, "error": str(fexc)}
+                return {"ok": False, "error_code": "transport_unreachable", "retryable": True, "error": str(fexc)}
             return send_request(cfg, payload, **retry_kw)
-        return {"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}
+        return {"ok": False, "error_code": "unauthorized", "retryable": False, "error": "Unauthorized"}
+    except TruncatedFrameError as exc:
+        return {"ok": False, "error_code": "truncated_frame", "retryable": True, "error": str(exc)}
+    except TransportError as exc:
+        if retry_autostart and exc.error_code == "listener_down":
+            return _handle_ssh_listener_autostart(cfg, payload, retry_kw)
+        return {"ok": False, "error_code": exc.error_code, "retryable": exc.retryable, "error": str(exc)}
     except (socket.timeout, TimeoutError, subprocess.TimeoutExpired):
-        return {"ok": False, "error_code": "read_timeout", "error": f"Request timed out after {timeout}s"}
+        return {"ok": False, "error_code": "read_timeout", "retryable": False, "error": f"Request timed out after {timeout}s"}
     except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    except (ConnectionRefusedError, EOFError, OSError) as exc:
+        return {"ok": False, "error_code": "invalid_argument", "retryable": False, "error": str(exc)}
+    except (ConnectionRefusedError, BrokenPipeError, ConnectionResetError, EOFError, OSError) as exc:
         err = str(exc)
-        if retry_autostart and ("Connection refused" in err or "connect failed" in err or "open failed" in err):
-            try:
-                start_remote_listener(cfg)
-            except Exception as start_exc:
-                return {"ok": False, "error": str(start_exc)}
-            return send_request(cfg, payload, **retry_kw)
-        return {"ok": False, "error": f"No response from listener on 127.0.0.1:{cfg['gui_port']}: {err}"}
+        code, retryable, can_autostart = _classify_ssh_error(err)
+        if retry_autostart and can_autostart:
+            return _handle_ssh_listener_autostart(cfg, payload, retry_kw)
+        return {
+            "ok": False,
+            "error_code": code,
+            "retryable": retryable,
+            "error": f"No response from listener on 127.0.0.1:{cfg['gui_port']}: {err}",
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
     if not resp.get("ok") and resp.get("error") == "Unauthorized" and retry_autostart:
         try:
             fetch_token(cfg, refresh=True)
+        except TransportError as exc:
+            return {"ok": False, "error_code": exc.error_code, "retryable": exc.retryable, "error": str(exc)}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error_code": "transport_unreachable", "retryable": True, "error": str(exc)}
         return send_request(cfg, payload, **retry_kw)
     return resp
 
@@ -1691,9 +2257,10 @@ def _register_local_task(cfg: dict, exe_path: Path, tok_path: Path) -> tuple:
     tray_flag = "--tray" if _resolve_tray_enabled(cfg) else "--no-tray"
     ps = f"""
 $ErrorActionPreference = 'Stop'
+$taskUser = if ($env:USERDOMAIN -and ($env:USERDOMAIN -ne $env:COMPUTERNAME)) {{ "$env:USERDOMAIN\\$env:USERNAME" }} else {{ $env:USERNAME }}
 $act = New-ScheduledTaskAction -Execute '{exe_ps}' -Argument '--port {port} --token-file "{tok_ps}" {tray_flag}'
-$trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$prn = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+$trg = New-ScheduledTaskTrigger -AtLogOn -User $taskUser
+$prn = New-ScheduledTaskPrincipal -UserId $taskUser -LogonType Interactive -RunLevel Limited
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
 Register-ScheduledTask -TaskName '{task_ps}' -Action $act -Trigger $trg -Principal $prn -Settings $set -Force | Out-Null
 """
@@ -1828,6 +2395,39 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
     return 0 if result["ok"] else 1
 
 
+def _upload_cs_via_ssh_stdin(cfg: dict, srcs: list, rdir: str, multi_src: bool) -> subprocess.CompletedProcess:
+    """Upload C# source files over SSH stdin as UTF-8 JSON + base64 (works without SFTP/scp)."""
+    file_map = {}
+    if multi_src:
+        for src in srcs:
+            file_map[src.name] = base64.b64encode(src.read_bytes()).decode("ascii")
+        dst_expr = "Join-Path $base 'win-ssh-gui-src'"
+    else:
+        file_map["win-ssh-gui-src.cs"] = base64.b64encode(srcs[0].read_bytes()).decode("ascii")
+        dst_expr = "$base"
+    payload_bytes = json.dumps(file_map, ensure_ascii=True).encode("utf-8")
+    ps_upload = f"""
+$ErrorActionPreference = 'Stop'
+$base = Join-Path $env:USERPROFILE '{rdir}'
+$dst = {dst_expr}
+New-Item -ItemType Directory -Force -Path $dst | Out-Null
+$raw = [Console]::In.ReadToEnd()
+$map = $raw | ConvertFrom-Json
+foreach ($p in $map.PSObject.Properties) {{
+    $name = [System.IO.Path]::GetFileName($p.Name)
+    [System.IO.File]::WriteAllBytes((Join-Path $dst $name), [Convert]::FromBase64String([string]$p.Value))
+}}
+"""
+    enc_upload = base64.b64encode(ps_upload.encode("utf-16le")).decode("ascii")
+    return subprocess.run(
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {enc_upload}"],
+        input=payload_bytes,
+        capture_output=True,
+        timeout=30,
+        creationflags=_win_creationflags(),
+    )
+
+
 def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
     if cfg.get("local"):
         return cmd_init_local(cfg, cs_source, no_task=no_task)
@@ -1859,7 +2459,7 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
         ps_mkdir = f"New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '{rdir}') | Out-Null"
     enc_mk = base64.b64encode(ps_mkdir.encode("utf-16le")).decode("ascii")
     subprocess.run(
-        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc_mk}"],
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {enc_mk}"],
         check=True,
         timeout=12,
         creationflags=_win_creationflags(),
@@ -1867,7 +2467,7 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
 
     if multi_src:
         remote_dst = f"{remote_posix_dir}/win-ssh-gui-src/"
-        scp_cmd = ["scp", "-q"] + ssh_opts(cfg, for_scp=True) + ["--"] + [str(s) for s in srcs] + [f"{cfg['host']}:{remote_dst}"]
+        scp_tail = ["--"] + [str(s) for s in srcs] + [f"{cfg['host']}:{remote_dst}"]
         cs_prep_ps = (
             "$srcDir = Join-Path $base 'win-ssh-gui-src'\n"
             "$csFiles = @(Get-ChildItem -Path $srcDir -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName })\n"
@@ -1876,16 +2476,57 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
         cs_cleanup_ps = "Remove-Item $srcDir -Recurse -Force -ErrorAction SilentlyContinue"
     else:
         remote_cs = f"{remote_posix_dir}/win-ssh-gui-src.cs"
-        scp_cmd = ["scp", "-q"] + ssh_opts(cfg, for_scp=True) + ["--", str(srcs[0]), f"{cfg['host']}:{remote_cs}"]
+        scp_tail = ["--", str(srcs[0]), f"{cfg['host']}:{remote_cs}"]
         cs_prep_ps = "$csFiles = @((Join-Path $base 'win-ssh-gui-src.cs'))"
         cs_cleanup_ps = "Remove-Item (Join-Path $base 'win-ssh-gui-src.cs') -Force -ErrorAction SilentlyContinue"
 
-    subprocess.run(
-        scp_cmd,
-        check=True,
-        timeout=20,
-        creationflags=_win_creationflags(),
-    )
+    scp_opts = ssh_opts(cfg, for_scp=True)
+    scp_cmd = ["scp", "-q"] + scp_opts + scp_tail
+    upload_ok = False
+    last_upload_err = ""
+    try:
+        res_scp = subprocess.run(
+            scp_cmd,
+            capture_output=True,
+            timeout=20,
+            creationflags=_win_creationflags(),
+        )
+        if res_scp.returncode == 0:
+            upload_ok = True
+        else:
+            last_upload_err = (
+                res_scp.stderr.decode("utf-8", errors="replace").strip()
+                or res_scp.stdout.decode("utf-8", errors="replace").strip()
+                or f"scp exit code {res_scp.returncode}"
+            )
+            # OpenSSH 9+ switched scp default to SFTP; fall back to legacy -O SCP protocol first
+            res_scp_legacy = subprocess.run(
+                ["scp", "-q", "-O"] + scp_opts + scp_tail,
+                capture_output=True,
+                timeout=20,
+                creationflags=_win_creationflags(),
+            )
+            if res_scp_legacy.returncode == 0:
+                upload_ok = True
+            else:
+                legacy_err = (
+                    res_scp_legacy.stderr.decode("utf-8", errors="replace").strip()
+                    or res_scp_legacy.stdout.decode("utf-8", errors="replace").strip()
+                )
+                if legacy_err:
+                    last_upload_err = legacy_err
+    except FileNotFoundError:
+        last_upload_err = "scp executable not found"
+
+    if not upload_ok:
+        # Final fallback: stream C# source files over SSH stdin via PowerShell UTF-8/base64
+        res_stdin = _upload_cs_via_ssh_stdin(cfg, srcs, rdir, multi_src)
+        if res_stdin.returncode != 0:
+            err = res_stdin.stderr.decode("utf-8", errors="replace").strip()
+            out = res_stdin.stdout.decode("utf-8", errors="replace").strip()
+            detail = err or out or last_upload_err or f"exit code {res_stdin.returncode}"
+            print(json.dumps({"ok": False, "error": f"Remote source upload failed: {detail}"}, ensure_ascii=False))
+            return 1
 
     # Compile to temporary .new FIRST so a build error never kills an existing running listener
     ps_compile = f"""
@@ -1905,7 +2546,7 @@ Write-Output ("BUILD_OK SIZE=" + (Get-Item $exeNew).Length)
 """
     enc_compile = base64.b64encode(ps_compile.encode("utf-16le")).decode("ascii")
     res_compile = subprocess.run(
-        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc_compile}"],
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {enc_compile}"],
         capture_output=True,
         timeout=35,
         creationflags=_win_creationflags(),
@@ -1940,9 +2581,10 @@ for ($i = 0; $i -lt 5; $i++) {{
     catch {{ if ($i -eq 4) {{ throw }}; Start-Sleep -Milliseconds 200 }}
 }}
 Remove-Item $tok -Force -ErrorAction SilentlyContinue
+$taskUser = if ($env:USERDOMAIN -and ($env:USERDOMAIN -ne $env:COMPUTERNAME)) {{ "$env:USERDOMAIN\\$env:USERNAME" }} else {{ $env:USERNAME }}
 $act = New-ScheduledTaskAction -Execute $exe -Argument "--port {port} --token-file `"$tok`" {tray_flag}"
-$trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$prn = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+$trg = New-ScheduledTaskTrigger -AtLogOn -User $taskUser
+$prn = New-ScheduledTaskPrincipal -UserId $taskUser -LogonType Interactive -RunLevel Limited
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
 Register-ScheduledTask -TaskName '{task}' -Action $act -Trigger $trg -Principal $prn -Settings $set -Force | Out-Null
 Start-ScheduledTask -TaskName '{task}'
@@ -1956,7 +2598,7 @@ Write-Output ("INIT_OK SIZE=" + (Get-Item $exe).Length)
 """
     enc = base64.b64encode(ps_install.encode("utf-16le")).decode("ascii")
     res = subprocess.run(
-        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc}"],
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {enc}"],
         capture_output=True,
         timeout=35,
         creationflags=_win_creationflags(),
@@ -2037,8 +2679,10 @@ def _quote_cli_arg(arg: str, is_local: bool) -> str:
 def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
     is_local = bool(cfg.get("local"))
     prof = str(profile or "full").strip().lower()
-    if prof not in ("full", "core", "realtime"):
-        raise ValueError(f"Invalid profile: {profile!r} (expected 'full', 'core', or 'realtime')")
+    if prof == "local_sgr":
+        prof = "local-sgr"
+    if prof not in ("full", "core", "realtime", "frontier", "local-sgr"):
+        raise ValueError(f"Invalid profile: {profile!r} (expected 'full', 'core', 'realtime', 'frontier', or 'local-sgr')")
     uvx_args = ["--from", "skydesk", "skydesk-mcp"]
     extra_flags = []
     if is_local:
@@ -2057,6 +2701,7 @@ def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
 
     server_entry = {"command": "uvx", "args": uvx_args}
     json_block = {"mcpServers": {"skydesk": server_entry}}
+    vscode_json_block = {"mcpServers": {"skydesk": {"type": "stdio", "command": "uvx", "args": list(uvx_args)}}}
 
     def _toml_str(s: str) -> str:
         return json.dumps(s.replace("\\", "/"))
@@ -2067,17 +2712,28 @@ def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
         "args = [" + ", ".join(_toml_str(a) for a in uvx_args) + "]",
     ])
     quoted_args = " ".join(_quote_cli_arg(a, is_local) for a in uvx_args)
-    claude_cmd = "claude mcp add skydesk -- uvx " + quoted_args
+    claude_cmd = "claude mcp add --scope user skydesk -- uvx " + quoted_args
     codex_cmd = "codex mcp add skydesk -- uvx " + quoted_args
 
-    if is_local:
+    if is_local or _is_windows():
         claude_desktop_path = "%APPDATA%\\Claude\\claude_desktop_config.json"
+        devin_path = "%APPDATA%\\devin\\mcp_config.json"
     elif sys.platform == "darwin":
         claude_desktop_path = "~/Library/Application Support/Claude/claude_desktop_config.json"
-    elif _is_windows():
-        claude_desktop_path = "%APPDATA%\\Claude\\claude_desktop_config.json"
+        devin_path = "~/Library/Application Support/devin/mcp_config.json"
     else:
         claude_desktop_path = "~/.config/Claude/claude_desktop_config.json"
+        devin_path = "~/.config/devin/mcp_config.json"
+
+    claude_code_entry = {
+        "config_path": "%USERPROFILE%\\.claude.json" if is_local else "~/.claude.json",
+        "cli_command": claude_cmd,
+        "config": json_block,
+    }
+    devin_entry = {
+        "config_path": devin_path,
+        "config": json_block,
+    }
 
     return {
         "ok": True,
@@ -2085,25 +2741,9 @@ def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
         "mode": "local" if is_local else "ssh",
         "profile": prof,
         "clients": {
-            "antigravity": {
-                "config_path": "%USERPROFILE%\\.gemini\\config\\mcp_config.json" if is_local else "~/.gemini/config/mcp_config.json",
-                "config": json_block,
-            },
-            "cursor": {
-                "config_path": "%USERPROFILE%\\.cursor\\mcp.json" if is_local else "~/.cursor/mcp.json",
-                "config": json_block,
-            },
-            "windsurf": {
-                "config_path": "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json" if is_local else "~/.codeium/windsurf/mcp_config.json",
-                "config": json_block,
-            },
+            "claude_code": claude_code_entry,
             "claude_desktop": {
                 "config_path": claude_desktop_path,
-                "config": json_block,
-            },
-            "claude": {
-                "config_path": "%USERPROFILE%\\.claude.json" if is_local else "~/.claude.json",
-                "cli_command": claude_cmd,
                 "config": json_block,
             },
             "codex": {
@@ -2111,22 +2751,49 @@ def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
                 "cli_command": codex_cmd,
                 "toml": codex_toml,
             },
+            "cursor": {
+                "config_path": "%USERPROFILE%\\.cursor\\mcp.json" if is_local else "~/.cursor/mcp.json",
+                "config": json_block,
+            },
+            "lm_studio": {
+                "config_path": "%USERPROFILE%\\.lmstudio\\mcp.json" if is_local else "~/.lmstudio/mcp.json",
+                "config": json_block,
+            },
+            "antigravity": {
+                "config_path": "%USERPROFILE%\\.gemini\\config\\mcp_config.json" if is_local else "~/.gemini/config/mcp_config.json",
+                "config": json_block,
+            },
+            "vscode": {
+                "config_path": "%USERPROFILE%\\.copilot\\mcp-config.json" if is_local else "~/.copilot/mcp-config.json",
+                "config": vscode_json_block,
+            },
+            "devin": devin_entry,
+            # Backward-compatible aliases
+            "claude": dict(claude_code_entry),
+            "windsurf": {
+                "config_path": "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json" if is_local else "~/.codeium/windsurf/mcp_config.json",
+                "alias_of": "devin",
+                "config": json_block,
+            },
         },
     }
 
 
 def cmd_mcp_config(cfg: dict, client: str, profile: str = "full") -> int:
     data = build_mcp_config_data(cfg, profile=profile)
-    if client == "json":
+    key = str(client or "json").strip().lower()
+    if key == "json":
         print(json.dumps(data, ensure_ascii=False, indent=2))
-    elif client in ("antigravity", "cursor", "windsurf"):
-        print(json.dumps(data["clients"][client]["config"], ensure_ascii=False, indent=2))
-    elif client in ("claude-desktop", "claude_desktop"):
-        print(json.dumps(data["clients"]["claude_desktop"]["config"], ensure_ascii=False, indent=2))
-    elif client == "claude":
-        print(data["clients"]["claude"]["cli_command"])
-    elif client == "codex":
+    elif key in ("claude", "claude-code", "claude_code"):
+        print(data["clients"]["claude_code"]["cli_command"])
+    elif key == "codex":
         print(data["clients"]["codex"]["toml"])
+    elif key in ("claude-desktop", "claude_desktop"):
+        print(json.dumps(data["clients"]["claude_desktop"]["config"], ensure_ascii=False, indent=2))
+    elif key in ("lm-studio", "lm_studio", "lmstudio"):
+        print(json.dumps(data["clients"]["lm_studio"]["config"], ensure_ascii=False, indent=2))
+    elif key in ("antigravity", "cursor", "vscode", "devin", "windsurf"):
+        print(json.dumps(data["clients"][key]["config"], ensure_ascii=False, indent=2))
     return 0
 
 
@@ -2569,8 +3236,33 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", parents=[shared], help="Diagnose local or SSH setup, csc.exe, token, and listener health")
 
     p_mcfg = sub.add_parser("mcp-config", parents=[shared], help="Print copy-paste MCP config snippet (read-only)")
-    p_mcfg.add_argument("--client", choices=["antigravity", "claude", "claude-desktop", "codex", "cursor", "windsurf", "json"], default="json")
-    p_mcfg.add_argument("--profile", choices=["full", "core", "realtime"], default="full", help="MCP tool profile to include in snippet")
+    p_mcfg.add_argument(
+        "--client",
+        choices=[
+            "antigravity",
+            "claude",
+            "claude-code",
+            "claude_code",
+            "claude-desktop",
+            "claude_desktop",
+            "codex",
+            "cursor",
+            "devin",
+            "lm-studio",
+            "lm_studio",
+            "lmstudio",
+            "vscode",
+            "windsurf",
+            "json",
+        ],
+        default="json",
+    )
+    p_mcfg.add_argument(
+        "--profile",
+        choices=["full", "core", "realtime", "frontier", "local-sgr", "local_sgr"],
+        default="full",
+        help="MCP tool profile to include in snippet",
+    )
 
     sub.add_parser("ping", parents=[shared], help="Check listener version, PID, and RAM usage")
     sub.add_parser("status", parents=[shared], help="Check lock status, screen info, monitors, and top windows")
@@ -2623,6 +3315,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_focus.add_argument("--rect", default="", help="Optional move/resize physical rect 'x,y,width,height'")
     add_post_shot_args(p_focus)
     add_guard_args(p_focus)
+
+    p_launch = sub.add_parser("launch", parents=[shared], help="Launch a Windows executable or document directly without Win+R truncation")
+    p_launch.add_argument("exe_pos", nargs="?", default="", help="Executable path or command name (optional if --exe is given)")
+    p_launch.add_argument("--exe", default="", help="Executable path or name to launch (e.g. notepad.exe)")
+    p_launch.add_argument("--args", default="", help="Optional command-line arguments string")
+    p_launch.add_argument("--working-dir", default="", help="Optional working directory for the launched process")
+    p_launch.add_argument("--wait-ms", type=int, default=500, help="Wait in ms after launch before returning / post-shot (0..15000, default 500)")
+    add_post_shot_args(p_launch)
+    add_guard_args(p_launch)
 
     p_click = sub.add_parser("click", parents=[shared], help="Click at physical (x, y) or annotated --uia-index via SendInput")
     p_click.add_argument("x", nargs="?", type=int, default=None)
@@ -2861,6 +3562,30 @@ def main(argv=None) -> int:
             print(json.dumps({"ok": False, "error_code": "invalid_region", "error": str(exc)}, ensure_ascii=False))
             return 2
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        shot_dest = args.shot
+    elif args.cmd == "launch":
+        if args.exe.strip() and args.exe_pos.strip():
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "Cannot specify both positional executable and --exe"}, ensure_ascii=False))
+            return 2
+        exe_val = (args.exe or args.exe_pos or "").strip()
+        if not exe_val:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "launch requires --exe (or positional executable path)"}, ensure_ascii=False))
+            return 2
+        if args.wait_ms < 0 or args.wait_ms > 15000:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "--wait-ms must be between 0 and 15000"}, ensure_ascii=False))
+            return 2
+        payload = {"action": "launch", "exe": exe_val, "wait_ms": int(args.wait_ms)}
+        if args.args:
+            payload["args"] = args.args
+        if args.working_dir.strip():
+            payload["working_dir"] = args.working_dir.strip()
+        try:
+            apply_post_shot_fields(payload, args, fmt)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_region", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "click":
         if args.uia_index > 0:

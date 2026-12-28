@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v5.1.0 native tray UI, keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, UIA patterns, stable_frames, batch pace & zero-WPF modular build)."""
+"""Unit tests for cli/win-ssh-gui (v5.2.0 resilient transport, launch, native tray UI, keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, UIA patterns, stable_frames, batch pace & zero-WPF modular build)."""
 import base64
 import hashlib
 import hmac
@@ -137,7 +137,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "5.1.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "5.2.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -174,7 +174,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "5.1.0",
+                        "version": "5.2.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -207,14 +207,14 @@ class TestCliV20(unittest.TestCase):
         self.cli.close_persistent_connection()
 
     def test_version_is_3_1_0(self):
-        self.assertEqual(self.cli.VERSION, "5.1.0")
+        self.assertEqual(self.cli.VERSION, "5.2.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("5.1.0", p.stdout)
+        self.assertIn("5.2.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -508,7 +508,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "5.1.0"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "5.2.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
@@ -519,7 +519,12 @@ class TestCliV20(unittest.TestCase):
         self.assertIn("/out:$exeNew", compile_ps)
         self.assertNotIn("Stop-Process", compile_ps)
         self.assertIn(
-            "New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited",
+            '$taskUser = if ($env:USERDOMAIN -and ($env:USERDOMAIN -ne $env:COMPUTERNAME)) { "$env:USERDOMAIN\\$env:USERNAME" } else { $env:USERNAME }',
+            install_ps,
+        )
+        self.assertIn("New-ScheduledTaskTrigger -AtLogOn -User $taskUser", install_ps)
+        self.assertIn(
+            "New-ScheduledTaskPrincipal -UserId $taskUser -LogonType Interactive -RunLevel Limited",
             install_ps,
         )
         self.assertGreater(install_ps.find("Start-ScheduledTask"), install_ps.find("Remove-Item $tok -Force"))
@@ -840,7 +845,8 @@ class TestCliV20(unittest.TestCase):
 
     def test_mcp_config_all_clients_local_and_ssh(self):
         cfg_local = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=18803, local_dir=r"C:\My Tools\wsg")
-        for client in ("antigravity", "cursor", "claude", "codex", "json"):
+        json_clients = ("antigravity", "cursor", "claude-desktop", "lm-studio", "vscode", "devin", "windsurf", "json")
+        for client in ("claude-code", "claude", "codex") + json_clients:
             with self.subTest(mode="local", client=client):
                 buf = io.StringIO()
                 with redirect_stdout(buf):
@@ -849,8 +855,20 @@ class TestCliV20(unittest.TestCase):
                 out = buf.getvalue()
                 self.assertIn("--local", out)
                 self.assertIn("18803", out)
-                if client in ("antigravity", "cursor", "json"):
-                    json.loads(out)
+                if client in ("claude-code", "claude"):
+                    self.assertIn("claude mcp add --scope user skydesk -- uvx", out)
+                elif client in json_clients:
+                    parsed = json.loads(out)
+                    if client == "vscode":
+                        self.assertEqual(parsed["mcpServers"]["skydesk"]["type"], "stdio")
+
+        data_local = self.cli.build_mcp_config_data(cfg_local)
+        expected_primary = ("claude_code", "claude_desktop", "codex", "cursor", "lm_studio", "antigravity", "vscode", "devin")
+        for cli_name in expected_primary:
+            self.assertIn(cli_name, data_local["clients"])
+        self.assertIn("claude mcp add --scope user skydesk -- uvx", data_local["clients"]["claude_code"]["cli_command"])
+        self.assertIn("codex mcp add skydesk -- uvx", data_local["clients"]["codex"]["cli_command"])
+        self.assertEqual(data_local["clients"]["vscode"]["config"]["mcpServers"]["skydesk"]["type"], "stdio")
 
         cfg_ssh = self.cli.load_default_config("/nonexistent/config.json", local=False, gui_port=18799)
         buf_ssh = io.StringIO()
@@ -2017,17 +2035,26 @@ class TestCliV20(unittest.TestCase):
                     self.cli.start_local_listener(cfg_off)
                     self.assertIn("--no-tray", spawned[-1])
 
-        # 4. mcp-config supports --profile and all 6 clients
+        # 4. mcp-config supports --profile (core/realtime/frontier/local-sgr) and full 8-client lineup + aliases
         cfg_m = self.cli.load_default_config("/nonexistent/cfg.json", local=True, gui_port=18896)
         data = self.cli.build_mcp_config_data(cfg_m, profile="core")
         self.assertEqual(data["profile"], "core")
-        for cli_name in ("antigravity", "cursor", "windsurf", "claude_desktop", "claude", "codex"):
+        for cli_name in (
+            "claude_code", "claude_desktop", "codex", "cursor",
+            "lm_studio", "antigravity", "vscode", "devin",
+            "claude", "windsurf",
+        ):
             self.assertIn(cli_name, data["clients"])
         c_args = data["clients"]["cursor"]["config"]["mcpServers"]["skydesk"]["args"]
         self.assertIn("--profile", c_args)
         self.assertIn("core", c_args)
         self.assertIn("--gui-port", c_args)
         self.assertIn("18896", c_args)
+        self.assertIn("--scope user", data["clients"]["claude_code"]["cli_command"])
+        for prof in ("frontier", "local-sgr"):
+            d_prof = self.cli.build_mcp_config_data(cfg_m, profile=prof)
+            self.assertEqual(d_prof["profile"], prof)
+            self.assertIn(prof, d_prof["clients"]["lm_studio"]["config"]["mcpServers"]["skydesk"]["args"])
 
     def test_v510_cmd_init_ssh_shutdown_after_compile_ordering(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2088,7 +2115,7 @@ class TestCliV20(unittest.TestCase):
 
             def fake_req(_cfg, payload, **kw):
                 ok_events.append("req:" + payload["action"])
-                return {"ok": True, "version": "5.1.0"}
+                return {"ok": True, "version": "5.2.0"}
 
             def fake_fetch(_cfg, refresh=False):
                 ok_events.append("fetch_token")
@@ -2113,7 +2140,7 @@ class TestCliV20(unittest.TestCase):
 
             def fake_req_fresh(_cfg, payload, **kw):
                 fresh_events.append("req:" + payload["action"])
-                return {"ok": True, "version": "5.1.0"}
+                return {"ok": True, "version": "5.2.0"}
 
             buf_fresh = io.StringIO()
             with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run_ok), \
@@ -2192,6 +2219,185 @@ class TestCliV20(unittest.TestCase):
                 self.assertIn("Windows", parsed["error"])
                 with self.assertRaises(RuntimeError):
                     self.cli.start_local_listener(cfg_win_local)
+
+    def test_v520_cli_launch_subcommand_validation_and_payload(self):
+        # 1. Positional executable
+        rc, sent, out = self._run_cli_with_mock(["launch", "notepad.exe"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out["ok"])
+        self.assertEqual(sent[0]["action"], "launch")
+        self.assertEqual(sent[0]["exe"], "notepad.exe")
+        self.assertEqual(sent[0]["wait_ms"], 500)
+        self.assertNotIn("args", sent[0])
+        self.assertNotIn("working_dir", sent[0])
+
+        # 2. --exe flag with args string, working-dir, wait-ms, post-shot, and guards
+        with tempfile.TemporaryDirectory() as td:
+            shot_out = str(Path(td) / "after.jpg")
+            rc2, sent2, _ = self._run_cli_with_mock([
+                "launch",
+                "--exe", r"C:\Windows\notepad.exe",
+                "--args", "notes.txt /w",
+                "--working-dir", r"C:\Temp",
+                "--wait-ms", "1200",
+                "--shot", shot_out,
+                "--expect-layout", "deadbeef0011",
+                "--require-active-console",
+            ])
+        self.assertEqual(rc2, 0)
+        self.assertEqual(sent2[0]["exe"], r"C:\Windows\notepad.exe")
+        self.assertEqual(sent2[0]["args"], "notes.txt /w")
+        self.assertEqual(sent2[0]["working_dir"], r"C:\Temp")
+        self.assertEqual(sent2[0]["wait_ms"], 1200)
+        self.assertIs(sent2[0]["want_shot"], True)
+        self.assertEqual(sent2[0]["expected_layout_hash"], "deadbeef0011")
+        self.assertIs(sent2[0]["require_active_console"], True)
+
+        # 3. Validation failures: missing exe, both positional & --exe, out-of-range wait-ms
+        for bad_argv in (
+            ["launch"],
+            ["launch", "notepad.exe", "--exe", "calc.exe"],
+            ["launch", "notepad.exe", "--wait-ms", "-1"],
+            ["launch", "notepad.exe", "--wait-ms", "15001"],
+        ):
+            with self.subTest(bad_argv=bad_argv):
+                rc_b, sent_b, out_b = self._run_cli_with_mock(bad_argv)
+                self.assertEqual(rc_b, 2)
+                self.assertEqual(sent_b, [])
+                self.assertFalse(out_b["ok"])
+                self.assertEqual(out_b.get("error_code"), "invalid_argument")
+
+    def test_v520_ssh_controlmaster_keepalive_transport_codes_and_no_false_schtasks(self):
+        cfg = self.cli.load_default_config("/nonexistent/cfg.json", local=False, host="alice@10.0.0.5", ssh_port=2222)
+
+        # 1. ssh_opts includes zombie-ControlMaster detection keepalive flags
+        opts = self.cli.ssh_opts(cfg)
+        self.assertIn("ServerAliveInterval=15", opts)
+        self.assertIn("ServerAliveCountMax=3", opts)
+        self.assertIn("ConnectTimeout=6", opts)
+        self.assertIn("BatchMode=yes", opts)
+
+        # 2. _classify_ssh_error separates transport failures from listener_down (ONLY listener_down may autostart)
+        classify_cases = [
+            ("channel 0: open failed: administratively prohibited: open failed", ("ssh_forwarding_disabled", False, False)),
+            ("AllowTcpForwarding is disabled", ("ssh_forwarding_disabled", False, False)),
+            ("Permission denied (publickey).", ("ssh_auth_failed", False, False)),
+            ("Host key verification failed.", ("ssh_auth_failed", False, False)),
+            ("ssh: connect to host 10.0.0.5 port 2222: Connection refused", ("transport_unreachable", True, False)),
+            ("ssh: Could not resolve hostname badhost: Name or service not known", ("transport_unreachable", True, False)),
+            ("kex_exchange_identification: read: Connection reset by peer", ("transport_unreachable", True, False)),
+            ("mux_client_request_session: session request failed", ("transport_unreachable", True, False)),
+            ("channel 0: open failed: connect failed: Connection refused", ("listener_down", True, True)),
+            ("open failed: connect failed: open failed", ("listener_down", True, True)),
+        ]
+        for msg, expected in classify_cases:
+            with self.subTest(stderr=msg):
+                self.assertEqual(self.cli._classify_ssh_error(msg), expected)
+
+        # 3. send_request NEVER triggers start_remote_listener (schtasks) on unreachable/auth/forwarding/truncated errors
+        class _RaisingClient:
+            def __init__(self, exc):
+                self._exc = exc
+
+            def send(self, _cfg, _payload, token="", timeout=20.0):
+                raise self._exc
+
+        no_autostart_cases = [
+            (self.cli.TransportError("transport_unreachable", "ssh: connect to host 10.0.0.5: No route to host", retryable=True), "transport_unreachable", True),
+            (self.cli.TransportError("ssh_forwarding_disabled", "administratively prohibited", retryable=False), "ssh_forwarding_disabled", False),
+            (self.cli.TransportError("ssh_auth_failed", "Permission denied (publickey)", retryable=False), "ssh_auth_failed", False),
+            (self.cli.TruncatedFrameError("Truncated JSON frame (EOF before newline)"), "truncated_frame", True),
+            (OSError("ssh: connect to host 10.0.0.5 port 2222: Connection refused"), "transport_unreachable", True),
+        ]
+        for exc, exp_code, exp_retry in no_autostart_cases:
+            with self.subTest(exc_code=exp_code, exc_type=type(exc).__name__):
+                with mock.patch.object(self.cli, "fetch_token", return_value="a" * 48), \
+                     mock.patch.object(self.cli, "start_remote_listener", side_effect=AssertionError("must NOT invoke schtasks on transport failure")):
+                    resp = self.cli.send_request(cfg, {"action": "ping"}, retry_autostart=True, client=_RaisingClient(exc))
+                self.assertFalse(resp["ok"])
+                self.assertEqual(resp.get("error_code"), exp_code)
+                self.assertIs(resp.get("retryable"), exp_retry)
+
+        # 4. listener_down DOES trigger start_remote_listener once and succeeds on retry
+        attempts = [0]
+
+        class _DownThenUpClient:
+            def send(self, _cfg, _payload, token="", timeout=20.0):
+                attempts[0] += 1
+                if attempts[0] == 1:
+                    raise self.cli_err("listener_down", "channel 0: open failed: connect failed", retryable=True)
+                return {"ok": True, "action": "ping"}
+
+        _DownThenUpClient.cli_err = self.cli.TransportError
+        autostart_calls = []
+        with mock.patch.object(self.cli, "fetch_token", return_value="a" * 48), \
+             mock.patch.object(self.cli, "start_remote_listener", side_effect=lambda c: autostart_calls.append(c["host"])):
+            resp_ok = self.cli.send_request(cfg, {"action": "ping"}, retry_autostart=True, client=_DownThenUpClient())
+        self.assertTrue(resp_ok["ok"])
+        self.assertEqual(autostart_calls, ["alice@10.0.0.5"])
+        self.assertEqual(attempts[0], 2)
+
+        # 5. Real local TCP truncation without trailing newline returns error_code="truncated_frame"
+        class _TruncatingServer:
+            def __enter__(self):
+                self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                self.sock.bind(("127.0.0.1", 0))
+                self.port = self.sock.getsockname()[1]
+                self.sock.listen(4)
+                self.t = threading.Thread(target=self._run, daemon=True)
+                self.t.start()
+                return self
+
+            def _run(self):
+                try:
+                    conn, _ = self.sock.accept()
+                    with conn:
+                        conn.settimeout(2.0)
+                        _ = conn.recv(4096)
+                        conn.sendall(b'{"ok":true,"partial":123')
+                except OSError:
+                    pass
+
+            def __exit__(self, *a):
+                try:
+                    self.sock.close()
+                except OSError:
+                    pass
+                self.t.join(timeout=2.0)
+
+        with _TruncatingServer() as ts:
+            cfg_loc = self.cli.load_default_config("/nonexistent/cfg.json", local=True, gui_port=ts.port)
+            pc = self.cli.PersistentClient()
+            with mock.patch.object(self.cli, "fetch_local_token", return_value="a" * 48):
+                r_trunc = self.cli.send_request_local(cfg_loc, {"action": "ping"}, retry_autostart=False, client=pc)
+            pc.close()
+        self.assertFalse(r_trunc["ok"])
+        self.assertEqual(r_trunc.get("error_code"), "truncated_frame")
+        self.assertIs(r_trunc.get("retryable"), True)
+
+        # 6. _evict_control_master runs `ssh -O exit` and fetch_token timeout evicts zombie ControlMaster
+        if os.name != "nt":
+            evict_cmds = []
+
+            def fake_evict_run(cmd, *a, **kw):
+                evict_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
+
+            with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_evict_run):
+                self.cli._evict_control_master(cfg)
+            self.assertEqual(len(evict_cmds), 1)
+            self.assertEqual(evict_cmds[0][:3], ["ssh", "-O", "exit"])
+            self.assertTrue(any(a.startswith("ControlPath=") for a in evict_cmds[0]))
+
+        evicted = []
+        with mock.patch.object(self.cli, "fetch_token", side_effect=subprocess.TimeoutExpired(cmd=["ssh"], timeout=6)), \
+             mock.patch.object(self.cli, "_evict_control_master", side_effect=lambda c: evicted.append(c["host"])), \
+             mock.patch.object(self.cli, "start_remote_listener", side_effect=AssertionError("must NOT call schtasks on token timeout")):
+            r_to = self.cli.send_request(cfg, {"action": "ping"}, retry_autostart=True)
+        self.assertFalse(r_to["ok"])
+        self.assertEqual(r_to.get("error_code"), "transport_unreachable")
+        self.assertEqual(evicted, ["alice@10.0.0.5"])
 
 
 if __name__ == "__main__":

@@ -15,13 +15,14 @@ namespace WinSshGui
 {
     internal static partial class Program
     {
-        private const string VERSION = "5.1.0";
+        private const string VERSION = "5.2.0";
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_BATCH_WAIT_STEP_MS = 15000;
         private const int MAX_BATCH_WAIT_TOTAL_MS = 60000;
         private const int MAX_CONCURRENT_CLIENTS = 32;
-        private const int READ_DEADLINE_MS = 5000;
-        private const int KEEP_ALIVE_IDLE_MS = 60000;
+        private const int AUTH_DEADLINE_MS = 12000;
+        private const int READ_DEADLINE_MS = 15000;
+        private const int KEEP_ALIVE_IDLE_MS = 300000;
         private static int _port = 18799;
         private static string _tokP;
         private static volatile bool _running = true;
@@ -34,7 +35,7 @@ namespace WinSshGui
         private static readonly object _inputLock = new object();
         private static long _mutationSeq = 0;
         private static readonly string[] BatchShotKeys = new string[] { "image", "frame_hash", "unchanged", "blank_frame", "uniform_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "redact_incomplete", "annotated", "annotation_id", "captured_window" };
-        private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "unchanged", "blank_frame", "uniform_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "redact_incomplete", "annotated", "annotation_id", "captured_window", "pattern_used", "pattern_fallback", "timed_out", "match", "warning" };
+        private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "unchanged", "blank_frame", "uniform_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "redact_incomplete", "annotated", "annotation_id", "captured_window", "pattern_used", "pattern_fallback", "timed_out", "match", "warning", "pid", "exe" };
         private static readonly int CurPid;
         private static readonly int CurSid;
 
@@ -137,8 +138,10 @@ namespace WinSshGui
         [MTAThread]
         public static void Main(string[] args)
         {
-            try { if (!Win32.SetProcessDpiAwarenessContext(new IntPtr(-4))) Win32.SetProcessDPIAware(); }
-            catch { try { Win32.SetProcessDPIAware(); } catch { } }
+            Win32.InitProcessDpiAwareness();
+            int minW, minIo;
+            ThreadPool.GetMinThreads(out minW, out minIo);
+            ThreadPool.SetMinThreads(Math.Max(minW, 32), Math.Max(minIo, 32));
 
             string sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
             _tokP = Path.Combine(sshDir, "win-ssh-gui.token");
@@ -311,7 +314,7 @@ namespace WinSshGui
             try
             {
                 client.NoDelay = true;
-                client.ReceiveTimeout = READ_DEADLINE_MS;
+                client.ReceiveTimeout = AUTH_DEADLINE_MS;
                 client.SendTimeout = 20000;
                 JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
                 BufferedLineReader reader = new BufferedLineReader();
@@ -325,13 +328,18 @@ namespace WinSshGui
                     while (_running)
                     {
                         bool allowIdleClose = (keepAlive && sessionAuthed);
-                        int idleTimeout, lineDeadline = READ_DEADLINE_MS;
-                        if (allowIdleClose) idleTimeout = KEEP_ALIVE_IDLE_MS;
+                        int idleTimeout, lineDeadline;
+                        if (sessionAuthed)
+                        {
+                            idleTimeout = allowIdleClose ? KEEP_ALIVE_IDLE_MS : READ_DEADLINE_MS;
+                            lineDeadline = READ_DEADLINE_MS;
+                        }
                         else
                         {
-                            int remAuth = READ_DEADLINE_MS - (int)authSw.ElapsedMilliseconds;
+                            int remAuth = AUTH_DEADLINE_MS - (int)authSw.ElapsedMilliseconds;
                             if (remAuth <= 0) { WriteRawJsonLine(ns, SerializeResponse(json, MakeFail("read_timeout", "Auth timeout"))); break; }
-                            idleTimeout = remAuth; lineDeadline = remAuth;
+                            idleTimeout = remAuth;
+                            lineDeadline = remAuth;
                         }
                         Dictionary<string, object> resp = null;
                         string rawJsonToWrite = null, action = "";
@@ -392,9 +400,17 @@ namespace WinSshGui
                                                 resp = Dispatch(req, 0); resp["req_id"] = reqId;
                                                 rawJsonToWrite = SerializeResponse(json, resp);
                                                 if (!IsMutatingAction(action) && rawJsonToWrite.Length * 2 > 65536)
+                                                {
+                                                    dedupEntry.LiveJson = rawJsonToWrite;
                                                     _reqDedup.Abort(dedupEntry);
+                                                }
                                                 else
-                                                    _reqDedup.Complete(dedupEntry, rawJsonToWrite);
+                                                {
+                                                    string cacheJson = (rawJsonToWrite.Length * 2 > 65536)
+                                                        ? SerializeCompactDedupResponse(json, resp)
+                                                        : rawJsonToWrite;
+                                                    _reqDedup.Complete(dedupEntry, cacheJson);
+                                                }
                                                 dedupEntry = null;
                                             }
                                             finally { if (dedupEntry != null) _reqDedup.Abort(dedupEntry); }
@@ -426,7 +442,7 @@ namespace WinSshGui
 
         private static bool IsMutatingAction(string action)
         {
-            return IsTargetGuardedAction(action) || action == "focus" || action == "batch" || action == "clipboard";
+            return IsTargetGuardedAction(action) || action == "focus" || action == "batch" || action == "clipboard" || action == "launch";
         }
 
         private static bool IsReadOnlyBlockedAction(string action, Dictionary<string, object> req)
@@ -562,6 +578,7 @@ namespace WinSshGui
                 resp["active_hwnd"] = fg.ToInt64();
                 resp["active_window"] = Win32.GetWindowTitle(fg);
                 resp["mutation_seq"] = Interlocked.Read(ref _mutationSeq);
+                if (HungUiaWorkerCount > 0) resp["uia_degraded"] = true;
                 resp["layout_hash"] = ComputeLayoutHash(); resp["exec_ms"] = sw.ElapsedMilliseconds;
                 return resp;
             }
@@ -581,7 +598,7 @@ namespace WinSshGui
 
             if (isMutating && _uiPaused)
             {
-                Fail(resp, "user_interrupted", _pausedByHwKill ? "Paused (Ctrl+Alt+Pause)" : "Paused from SkyDesk tray");
+                Fail(resp, "user_interrupted", _pausedByHwKill ? "Paused (Ctrl+Alt+Pause/Backspace)" : "Paused from SkyDesk tray");
                 resp["paused"] = true; resp["delta_px"] = 0; resp["threshold_px"] = 0;
                 AttachSession(resp, sessionId, isActiveConsole); resp["exec_ms"] = sw.ElapsedMilliseconds;
                 if (batchDepth == 0) TrayUi.RecordAction(action, sw.ElapsedMilliseconds, false, "user_interrupted");
@@ -626,6 +643,7 @@ namespace WinSshGui
                         resp["paused"] = _uiPaused;
                         resp["read_only"] = _uiReadOnly;
                         resp["tray"] = TrayUi.IsEnabled;
+                        if (HungUiaWorkerCount > 0) resp["uia_degraded"] = true;
                         AttachSession(resp, sessionId, isActiveConsole); resp["layout_hash"] = ComputeLayoutHash();
                         Dictionary<string, object> statusScreen = GetScreenInfo();
                         resp["screen"] = statusScreen;
@@ -835,7 +853,7 @@ namespace WinSshGui
                             }
                             if (_uiPaused)
                             {
-                                Fail(resp, "user_interrupted", _pausedByHwKill ? "Paused (Ctrl+Alt+Pause)" : "Paused from SkyDesk tray");
+                                Fail(resp, "user_interrupted", _pausedByHwKill ? "Paused (Ctrl+Alt+Pause/Backspace)" : "Paused from SkyDesk tray");
                                 resp["paused"] = true; resp["delta_px"] = 0; resp["threshold_px"] = 0;
                                 break;
                             }
@@ -999,7 +1017,6 @@ namespace WinSshGui
                             finally
                             {
                                 StaWorker.RestoreClipboardIfUnchanged(snap, seqAfterSet);
-                                if (snap != null && snap.ClonedImage != null) { try { snap.ClonedImage.Dispose(); } catch (Exception) { } snap.ClonedImage = null; }
                             }
                         }
                         else
@@ -1074,6 +1091,49 @@ namespace WinSshGui
 
                     case "sleep":
                         Win32.SleepInterruptible(ClampWait(req, "ms", 300));
+                        break;
+
+                    case "launch":
+                        Win32.CheckMutatingAllowed();
+                        string launchExe = GetStr(req, "exe", "");
+                        if (string.IsNullOrWhiteSpace(launchExe)) launchExe = GetStr(req, "path", "");
+                        if (string.IsNullOrWhiteSpace(launchExe)) launchExe = GetStr(req, "app", "");
+                        string launchWorkDir = GetStr(req, "working_dir", "");
+                        if (string.IsNullOrWhiteSpace(launchWorkDir)) launchWorkDir = GetStr(req, "cwd", "");
+                        string[] launchArgArr = null;
+                        string launchRawArgs = null;
+                        object rawArgsObj;
+                        if (req.TryGetValue("args", out rawArgsObj) && rawArgsObj != null)
+                        {
+                            System.Collections.ArrayList al = rawArgsObj as System.Collections.ArrayList;
+                            if (al != null)
+                            {
+                                launchArgArr = new string[al.Count];
+                                bool badElem = false;
+                                for (int ai = 0; ai < al.Count; ai++)
+                                {
+                                    if (al[ai] == null) { Fail(resp, "invalid_argument", "Null element in args"); badElem = true; break; }
+                                    launchArgArr[ai] = al[ai].ToString();
+                                }
+                                if (badElem) break;
+                            }
+                            else if (rawArgsObj is string)
+                            {
+                                launchRawArgs = (string)rawArgsObj;
+                            }
+                            else
+                            {
+                                Fail(resp, "invalid_argument", "args must be array or string");
+                                break;
+                            }
+                        }
+                        int launchPid;
+                        string launchResolvedExe;
+                        Win32.LaunchProcess(launchExe, launchArgArr, launchRawArgs, launchWorkDir, out launchPid, out launchResolvedExe);
+                        resp["pid"] = launchPid;
+                        resp["exe"] = launchResolvedExe;
+                        Win32.SleepInterruptible(ClampWait(req, "wait_ms", 300));
+                        AttachPostAction(req, resp, batchDepth);
                         break;
 
                     case "batch":
@@ -1289,7 +1349,7 @@ namespace WinSshGui
             }
             finally
             {
-                if (isMutating && batchDepth == 0 && !(action == "clipboard" && string.Equals(GetStr(req, "mode", "").Trim(), "get", StringComparison.OrdinalIgnoreCase)))
+                if (isMutating && batchDepth == 0 && !(action == "clipboard" && !IsReadOnlyBlockedAction(action, req)))
                     Interlocked.Increment(ref _mutationSeq);
                 if (preserveFocus && savedUserFg != IntPtr.Zero && !_uiPaused && !_uiReadOnly && Win32.IsWindow(savedUserFg) && !Win32.IsIconic(savedUserFg) &&
                     !string.Equals(GetStr(resp, "error_code", ""), "user_interrupted", StringComparison.Ordinal) &&

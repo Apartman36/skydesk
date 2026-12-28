@@ -1,4 +1,4 @@
-"""Static audit of modular windows/*.cs for v5.1.0 features, packaging & C# 5 compatibility."""
+"""Static audit of modular windows/*.cs for v5.2.0 features, packaging & C# 5 compatibility."""
 import json
 import os
 import py_compile
@@ -59,18 +59,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_schemas = (REPO_ROOT / "win_ssh_gui" / "mcp" / "schemas.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "5.1.0"', pyproject)
-        self.assertIn('__version__ = "5.1.0"', pkg_init)
-        self.assertIn('VERSION = "5.1.0"', cli_src)
-        self.assertIn('VERSION = "5.1.0"', mcp_schemas)
-        self.assertIn('private const string VERSION = "5.1.0";', self.src)
+        self.assertIn('version = "5.2.0"', pyproject)
+        self.assertIn('__version__ = "5.2.0"', pkg_init)
+        self.assertIn('VERSION = "5.2.0"', cli_src)
+        self.assertIn('VERSION = "5.2.0"', mcp_schemas)
+        self.assertIn('private const string VERSION = "5.2.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/*.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "5.1.0";',
+            'private const string VERSION = "5.2.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -551,7 +551,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
         self.assertEqual(srv["name"], "io.github.Apartman36/skydesk")
         self.assertEqual(srv["title"], "SkyDesk")
-        self.assertEqual(srv["version"], "5.1.0")
+        self.assertEqual(srv["version"], "5.2.0")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
         self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/skydesk", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
@@ -560,7 +560,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
         self.assertEqual(pkg["identifier"], "skydesk")
-        self.assertEqual(pkg["version"], "5.1.0")
+        self.assertEqual(pkg["version"], "5.2.0")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 
@@ -820,17 +820,20 @@ class TestCSharpV20Audit(unittest.TestCase):
         prog_src = self.cs_files["Program.cs"]
         auth_src = self.cs_files["ProtocolAuth.cs"]
 
-        # Profiles, SplitMix64, Box-Muller, Peekaboo cubic Bezier, Sigma-Lognormal, Meyer sub-movement, OU drift, 8-12 Hz tremor, timers
+        # Profiles, named HumanParams struct, DPI normalization, SplitMix64, Box-Muller, calibrated Peekaboo cubic Bezier, Sigma-Lognormal + zero-velocity taper, Meyer sub-movement, OU drift, 8-12 Hz tremor, timers
         for tok in (
             '"subtle"',
             '"natural"',
             '"casual"',
-            "110, 45, 0.18f, 120, 650",
-            "260, 85, 0.40f, 280, 1500",
-            "340, 110, 0.55f, 380, 2100",
-            "6.0f, 3.0f, 2.5f",
-            "4.5f, 7.5f, 6.5f",
-            "3.5f, 12.5f, 11.0f",
+            "internal struct HumanParams",
+            "FittsA = 110f, FittsB = 45f, FittsC = 0.18f, DurMinMs = 120f, DurMaxMs = 650f",
+            "FittsA = 260f, FittsB = 85f, FittsC = 0.40f, DurMinMs = 280f, DurMaxMs = 1500f",
+            "FittsA = 340f, FittsB = 110f, FittsC = 0.55f, DurMinMs = 380f, DurMaxMs = 2100f",
+            "OuTheta = 6.0f, OuSigmaDip = 3.0f, OuCapDip = 2.5f",
+            "OuTheta = 4.5f, OuSigmaDip = 7.5f, OuCapDip = 6.5f",
+            "OuTheta = 3.5f, OuSigmaDip = 12.5f, OuCapDip = 11.0f",
+            "float pxToDip = 96f / (float)monDpi;",
+            "double distDip = dist * pxToDip;",
             "0x9E3779B97F4A7C15UL",
             "0xBF58476D1CE4E5B9UL",
             "0x94D049BB133111EBUL",
@@ -845,6 +848,8 @@ class TestCSharpV20Audit(unittest.TestCase):
             "rng.Range(0.62, 0.70)",
             "rng.Range(0.14, 0.22)",
             "Math.Log(t2) + 1.45",
+            "double uT = 1.0 - tk * tk * tk;",
+            "vk *= uT * uT;",
             "(-theta * ou * dtSec) + (ouSig * sqrtDt * rng.NextGaussian())",
             "(allowOv ? 1.0 : 0.75)",
             "rng.Range(8.0, 12.0)",
@@ -867,7 +872,7 @@ class TestCSharpV20Audit(unittest.TestCase):
             "GetMonitorInfo(hm, ref mi)",
             "JitterRectPoint(",
             "WindowFromPoint(opt) == Win32.WindowFromPoint(cpt)",
-            "Math.Min(0.22 * dist, 3.5 * ov)",
+            "Math.Min(0.45 * dist, dist * ((6.8 * ovFrac + Math.Sqrt(46.24 * ovFrac * ovFrac + 34.56 * ovFrac)) / 6.0))",
             "(allowOv ? 1.0 : 0.4)",
             "!char.IsSurrogate(c)",
             "thheineranreon",
@@ -875,7 +880,7 @@ class TestCSharpV20Audit(unittest.TestCase):
             "if (raw is int)",
             "if (raw is long)",
             "SleepMs(ms, true, cur.X, cur.Y)",
-            "MoveCursor(x2, y2, p, ref rng, false, v[20])",
+            "MoveCursor(x2, y2, p, ref rng, false, pr.DragDurMult)",
         ):
             with self.subTest(human_tok=tok):
                 self.assertIn(tok, human_src)
@@ -1033,10 +1038,10 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIsNotNone(m_uni)
         self.assertIn("CheckMutatingAllowed();", m_uni.group(0))
 
-        # 7. CI binary cap updated to 184320 (180 KB) with /warn:4 /warnaserror /optimize preserved
+        # 7. CI binary cap updated to 262144 (256 KB) with /warn:4 /warnaserror /optimize preserved
         ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("/warn:4 /warnaserror /optimize", ci_src)
-        self.assertIn("184320", ci_src)
+        self.assertIn("262144", ci_src)
         self.assertIn("--profile\", \"realtime\"", ci_src)
 
         # 8. Docs use .gemini/config/mcp_config.json (never wrong antigravity-cli path)
@@ -1113,7 +1118,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         for tok in (
             'name = "skydesk"',
-            'version = "5.1.0"',
+            'version = "5.2.0"',
             'Homepage = "https://github.com/Apartman36/skydesk"',
             'Repository = "https://github.com/Apartman36/skydesk"',
             'skydesk = "win_ssh_gui.entry:run_cli"',
@@ -1247,7 +1252,7 @@ class TestCSharpV20Audit(unittest.TestCase):
             self.assertIn(pinv, win_src, f"Missing P/Invoke {pinv!r} in WindowManager.cs")
         self.assertIn('"TrayUi.cs"', setup_src)
         self.assertIn("win_ssh_gui/data/windows/TrayUi.cs", ci_src)
-        self.assertIn("184320", ci_src)
+        self.assertIn("262144", ci_src)
 
         # 9. Wave 3 audit hardening invariants (P0-1, P1-1..P1-5, P2-1..P2-6)
         uia_src = self.cs_files["UiaTree.cs"]
@@ -1475,7 +1480,7 @@ class TestCSharpV20Audit(unittest.TestCase):
             "if (WindowState == FormWindowState.Minimized) return;",
             "if (!IsDisposed) Invalidate();",
             "public static bool BeginAction(string action)",
-            "g.Clear(_isWin11 ? Color.FromArgb(0, 0, 0, 0) : t.Opaque(0));",
+            "g.Clear(_isWin11 ? Color.FromArgb(0, 0, 0, 0) : TrayTheme.Opaque(t.BaseGlass));",
             "g.MeasureString(txt, font, int.MaxValue, mf).Width",
             "0xFF526071u",
             "\"--human\"",
@@ -1508,6 +1513,32 @@ class TestCSharpV20Audit(unittest.TestCase):
 
         # Single InstalledFontCollection call in ControlPanelForm static ctor
         self.assertEqual(tray_src.count("new InstalledFontCollection()"), 1)
+
+    def test_v520_launch_createprocessw_and_ci_hardening_invariants(self):
+        prog_src = self.cs_files["Program.cs"]
+        win_src = self.cs_files["WindowManager.cs"]
+        ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+        # 1. launch uses native CreateProcessW (never Process.Start / cmd / powershell) and enforces CheckMutatingAllowed
+        self.assertIn("CreateProcessW(", win_src)
+        self.assertIn("public static void LaunchProcess(", win_src)
+        self.assertNotIn("Process.Start", self.src)
+        m_launch = re.search(r'case "launch":(.*?)case "batch":', prog_src, re.DOTALL)
+        self.assertIsNotNone(m_launch, 'Missing case "launch": in Program.cs')
+        launch_body = m_launch.group(1)
+        self.assertIn("Win32.CheckMutatingAllowed();", launch_body)
+        self.assertIn("Win32.LaunchProcess(", launch_body)
+        self.assertIn("AttachPostAction(req, resp, batchDepth);", launch_body)
+
+        # 2. CI enforces 256 KB cap, Python 3.11-3.13 matrix, and macOS unit test job
+        self.assertIn("262144", ci_src)
+        self.assertIn("'3.13'", ci_src)
+        self.assertIn("macos-latest", ci_src)
+        self.assertIn("--profile\", \"frontier\"", ci_src)
+        self.assertIn("--profile\", \"local-sgr\"", ci_src)
+
+        # 3. Settings Auto-start label fits cleanly in 276px box without truncation
+        self.assertIn('Starts on AI connect (use skydesk init)', self.cs_files["TrayUi.cs"])
 
 
 if __name__ == "__main__":

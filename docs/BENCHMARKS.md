@@ -1,9 +1,43 @@
-# Benchmarks (`SkyDesk` / `win-ssh-gui` v5.1.0)
+# Benchmarks (`SkyDesk` / `win-ssh-gui` v5.2.0)
 
-All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux -> Windows 11`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<= 180 KB` / `184,320 B` in `v5.1.0`, `0` warnings) + `--local` smoke checks on every push.
+All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux -> Windows 11`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<= 256 KB` / `262,144 B`, compiled `218.0 KB` / `223,232 B` in `v5.2.0`, `0` warnings) + `--local` smoke checks on every push.
 
-- Reusable state-oracle & multi-app E2E suite (all 14 MCP tools + `--profile core`/`realtime` + physical user kill-switch + Win11 Calculator + hung-window + occluded `PrintWindow` + security + 50-op leak burst): [`scripts/bench_e2e.py`](../scripts/bench_e2e.py)
+- Reusable state-oracle & multi-app E2E suite (all 15 MCP tools + `--profile frontier`/`local-sgr`/`core`/`realtime` + physical user kill-switch + Win11 Calculator + hung-window + occluded `PrintWindow` + security + 50-op leak burst): [`scripts/bench_e2e.py`](../scripts/bench_e2e.py)
 - Historical v1.0.0 10-target real-world suite: [`benchmarks/results-2026-12-20.json`](../benchmarks/results-2026-12-20.json) · [`benchmarks/run_10_services.py`](../benchmarks/run_10_services.py)
+
+---
+
+## `v5.2.0` Local-SGR Breakthrough (RTX 5060 Ti)
+
+Verified live on **2026-12-28** on the same Windows 11 Pro machine (`DESKTOP-04EV011`, `2560x1440` @ `96 DPI`, `16` logical cores, `NVIDIA GeForce RTX 5060 Ti 16 GB VRAM` + `32 GB` RAM, isolated port `127.0.0.1:18896`, LM Studio bundled `llama-server.exe` CUDA 12, exact same GGUF weights and `temperature=0.0` as `v5.0.0`).
+
+### Build, Defender & Idle GUI Overhead (`v5.2.0`)
+
+| Check | Verified `v5.2.0` Result | Notes |
+| :--- | :--- | :--- |
+| Compiled `.exe` (`csc.exe /warn:4 /warnaserror /optimize`, 8 `.cs`) | **`223,232` B (`218.00 KB`)** | `0` warnings, `0` errors (`172.7 ms`), SHA-256 `9A7669E6...` |
+| Windows Defender (`MpCmdRun.exe -Scan -ScanType 3`, RTP ON) | **`0` threats** (exit `0`) | Sig `1.469.10.0`; zero `Process.Start` or `SetWindowsHookEx` |
+| Idle RAM & CPU (Control Panel open, 16 logical cores) | **`37.3–38.6 MB` Private** / **`0.06–0.19%` total CPU** | Settings overlay **`0.06%`** (`9.3 ms/s`); steady Connect tab **`0.17%`** |
+| MCP `--profile frontier` (7 tools, `tools/list` + `instructions`) | **`3,976` chars (`~994` tok)** | **`-52.7%` tokens vs `core`** (`8,400` chars / `~2,100` tok) |
+| MCP `--profile local-sgr` (7 SGR tools + instructions) | **`5,076` chars (`~1,269` tok)** | Compact `e1..eN` lines (`-66%` runtime tokens/shot vs JSON) |
+| Unit + static C# audit tests | **`223/223` PASS** | Includes `win_gui_launch`, `notifications/cancelled`, `frontier`, `local-sgr` |
+
+### `T4_chrome_form` Head-to-Head: `v5.0.0` Baseline (`0/6`) vs `v5.2.0 --profile local-sgr` (`2/3`)
+
+In both `v4.0.0` and `v5.0.0`, **0 out of 6 (`0.0%`)** quantized local VLMs passed `T4_chrome_form` (fill `Full Name = Anton Sarychev`, select `<select> Role = Architect`, check `I agree to terms`, click `Submit Form`, verified deterministically via `RESULT_OK: Anton Sarychev|Architect|yes`). With `v5.2.0 --profile local-sgr` (7 compact SGR tools, required first-field `reason`, compact `e1..eN` element lines, `coord_space="shot"` default, fail-closed `non_editable_element`, silent `layout_hash` + `annotation_id`):
+
+| Model (RTX 5060 Ti 16 GB) | Version / Profile | Pass | Turns (Solved @) | MCP Calls | Errors | Prompt Tokens | Total Tokens | Avg tok/s | Wall Time |
+| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Qwen3.5-4B (Q8_0)` | `v5.0.0` baseline | FAIL | 8 (`-`) | 8 | 0 | 31,051 | 32,002 | 76.56 | 18.07 s |
+| `Qwen3.5-4B (Q8_0)` | **`v5.2.0 local-sgr`** | **PASS** | 10 (**t7**) | 10 (`7` to solve) | **0** | 47,601 (**27,733 @ t7**) | 48,996 (**28,583 @ t7**) | 77.33 | 38.38 s (~21 s @ t7) |
+| `Qwen3.5-9B (Q8_0)` | `v5.0.0` baseline | FAIL | 8 (`-`) | 8 | 2 | 24,940 | 25,952 | 45.08 | 28.94 s |
+| `Qwen3.5-9B (Q8_0)` | **`v5.2.0 local-sgr`** | FAIL* | 10 (`-`) | 10 | **0** | 47,457 | 48,909 | 44.95 | 50.58 s |
+| `Qwen4-35B-A3B (UD-IQ4_NL)` | `v5.0.0` baseline | FAIL | 8 (`-`) | 8 | 1 | 25,755 | 26,193 | 46.40 | 23.57 s |
+| `Qwen4-35B-A3B (UD-IQ4_NL)` | **`v5.2.0 local-sgr`** | **PASS** | **7 (t6)** | **6** | **0** | **29,672** | **30,216** | **47.01** | **38.25 s** |
+
+- **Pass rate jumped from `0/3` (`0/6` in v5.0.0) to `2/3 (66.7%)`**, and both passing models solved `T4_chrome_form` inside the original 8-turn budget: dense 4B **`Qwen3.5-4B`** solved in **7 turns (`0` errors)**, and **`Qwen4-35B-A3B`** executed a clean 6-call, 7-turn run with **`0` errors**.
+- **MCP tool errors fell `-100%`** (`3 -> 0` across all 3 models).
+- *\*`Qwen3.5-9B` filled `Full Name` (`e22`) on turn 2 with `0` errors, then clicked `<select>` `e23` without `want_shot=true, shot_annotate=true`, looping on the closed/re-opened dropdown until turn 10; the final `v5.2.0` release directly adds `For dropdowns/menus pass want_shot=true, shot_annotate=true.` to `local-sgr` instructions.*
 
 ---
 
@@ -326,7 +360,7 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 
 ---
 
-## 3. Architecture Evolution (Gen 1 -> v5.1.0)
+## 3. Architecture Evolution (Gen 1 -> v5.2.0)
 
 | Generation | Transport / Execution | `ping` (p50) | `status` (p50) | Active Shot | Binary / RAM |
 | :--- | :--- | :---: | :---: | :---: | :---: |
@@ -337,7 +371,8 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 | **Gen 5 (`v2.5.0`, Persistent SSH)** | 97.0 KB C# `.exe` + Persistent `ssh -W` + v2-only HMAC | **61.7 ms** | **64.2 ms** | **167 ms (JPEG)** | 97.0 KB / ~24 MB active |
 | **Gen 6 (`v4.0.0`, `--local` TCP & Parallel MCP)** | 85.5 KB 6-file C# `.exe` (0 WPF) + `win_ssh_gui/mcp/` + Parallel Multi-Target + UIA Cache/Diff + Kill-Switch | **0.59 ms** | **1.11 ms** | **9.8 ms (JPEG)** | 85.5 KB / ~24 MB bridge RSS |
 | **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | 112.5 KB 7-file C# `.exe` + `--profile realtime` (`1.76K` tok) + UIA Patterns + `ensure_en_layout` + 4x BGR `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input + Zero-LOH Hash/Dedup Diet | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **138.6 ms** (1440p) / **130.8 ms** (realtime 960p) | 112.5 KB / `23.7 MB` fresh WS, `19.1 MB` fresh Private |
-| **Gen 8 (`v5.1.0`, Fluent 2 Tray GUI + macOS/Linux Hardening)** | **180.0 KB (`184,320` B) 8-file C# `.exe` (`TrayUi.cs`) + Windows 11 Acrylic/Mica Tray Panel (`Overview` + `Connect` + `?` GDI+ Motion Preview) + `Control \| Watch only \| Stop` + `WDA_EXCLUDEFROMCAPTURE` + macOS `ControlPath` & Symlink Hardening** | **`0 ms`** warm `win_exec_ms` (`<1 ms` local TCP) | **1.11 ms** | **138.6 ms** (1440p) | **180.0 KB / `25.13 MB` idle Private (`31.6 MB` panel open), `0` Defender threats, `212/212` tests** |
+| **Gen 8 (`v5.1.0`, Fluent 2 Tray GUI + macOS/Linux Hardening)** | 180.0 KB (`184,320` B) 8-file C# `.exe` (`TrayUi.cs`) + Windows 11 Acrylic/Mica Tray Panel (`Overview` + `Connect` + `?` GDI+ Motion Preview) + `Control \| Watch only \| Stop` + `WDA_EXCLUDEFROMCAPTURE` + macOS `ControlPath` & Symlink Hardening | `0 ms` warm `win_exec_ms` (`<1 ms` local TCP) | `1.11 ms` | `138.6 ms` (1440p) | 180.0 KB / `25.13 MB` idle Private (`31.6 MB` panel open), `0` Defender threats, `212/212` tests |
+| **Gen 9 (`v5.2.0`, Frontier/Local-SGR + `win_gui_launch` + Resilient SSH)** | **218.0 KB (`223,232` B) 8-file C# `.exe` + `--profile frontier` (`~994` tok, `-52.7%` vs `core`) + `--profile local-sgr` (`0/6 -> 2/3` `T4_chrome_form`, compact `e1..eN` lines `-66%`) + `win_gui_launch` (`CreateProcessW`) + SSH `ControlMaster` Auto-Recovery + MCP `notifications/cancelled` + Settings Overlay & `Ctrl+Alt+Backspace`** | **`0–5 ms`** warm `win_exec_ms` (`<1 ms` local TCP) | **`1.11 ms`** | **`41 ms`** (1280x720) / **`138.6 ms`** (1440p) | **218.0 KB / `37.3–38.6 MB` panel-open Private, `0.06–0.17%` idle CPU, `0` Defender threats, `223/223` tests** |
 
 ---
 

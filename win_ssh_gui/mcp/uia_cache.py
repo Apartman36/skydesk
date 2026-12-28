@@ -1,7 +1,6 @@
 """Opt-in LRU UIA snapshot cache and structural diff engine for win_gui_uia."""
 from __future__ import annotations
 
-import copy
 import threading
 import time
 from collections import OrderedDict, deque
@@ -24,6 +23,36 @@ _COMPARE_FIELDS = (
 
 def _norm_target(target_name) -> str:
     return "" if target_name is None else str(target_name)
+
+
+def _clone_value(val):
+    """Fast recursive clone for JSON-compatible scalars/lists/dicts without copy.deepcopy."""
+    if isinstance(val, list):
+        if not val:
+            return []
+        for item in val:
+            if isinstance(item, (dict, list)):
+                return [_clone_value(x) for x in val]
+        return list(val)
+    if isinstance(val, dict):
+        return {k: _clone_value(v) for k, v in val.items()}
+    return val
+
+
+def _clone_node(el: dict) -> dict:
+    """Fast shallow-plus-rect clone for flat UIA element dictionaries."""
+    out = {}
+    for k, v in el.items():
+        if isinstance(v, list):
+            if v and isinstance(v[0], (dict, list)):
+                out[k] = [_clone_value(x) for x in v]
+            else:
+                out[k] = list(v)
+        elif isinstance(v, dict):
+            out[k] = _clone_value(v)
+        else:
+            out[k] = v
+    return out
 
 
 def _extract_layout_hash(resp: dict) -> str:
@@ -86,7 +115,7 @@ def _compact_node(el) -> dict:
             continue
         if k in ("id", "name", "value", "access_key", "accelerator_key") and (v is None or v == ""):
             continue
-        out[k] = list(v) if isinstance(v, list) else copy.deepcopy(v) if isinstance(v, dict) else v
+        out[k] = list(v) if isinstance(v, list) else _clone_value(v) if isinstance(v, dict) else v
     return out
 
 
@@ -179,7 +208,7 @@ def _pair_unique_by_key(old_nodes: list, new_nodes: list, old_rem: list, new_rem
     return matched, next_old, next_new
 
 
-def diff_uia_elements(prev_elements: list, new_elements: list) -> dict:
+def diff_uia_elements(prev_elements, new_elements) -> dict:
     """Compare two UIA element snapshots and return compact added/removed/updated diff."""
     old_nodes = [el for el in (prev_elements or ()) if isinstance(el, dict)]
     new_nodes = [el for el in (new_elements or ()) if isinstance(el, dict)]
@@ -239,7 +268,11 @@ def diff_uia_elements(prev_elements: list, new_elements: list) -> dict:
 
 
 class UiaSnapshotCache:
-    """Thread-safe bounded LRU cache for UIA snapshots and diff baselines."""
+    """Thread-safe bounded LRU cache for UIA snapshots and diff baselines.
+
+    Snapshots are cloned once on store into immutable internal tuples and shared
+    between TTL entries and diff baselines without redundant copy.deepcopy passes.
+    """
 
     def __init__(self, max_entries: int = MAX_UIA_CACHE_ENTRIES, clock=None):
         self._lock = threading.Lock()
@@ -279,7 +312,8 @@ class UiaSnapshotCache:
                 self._ttl_entries.pop(cache_key, None)
                 return None
             self._ttl_entries.move_to_end(cache_key)
-            return copy.deepcopy(entry), age_ms
+            # Shallow header copy only; elements tuple is treated as immutable
+            return dict(entry), age_ms
 
     @staticmethod
     def is_ping_consistent(entry: dict, ping_resp: dict) -> bool:
@@ -333,7 +367,12 @@ class UiaSnapshotCache:
 
     @staticmethod
     def build_cached_response(entry: dict, age_ms: int) -> dict:
-        out = copy.deepcopy(entry["response"])
+        if "response_meta" in entry:
+            out = {k: _clone_value(v) for k, v in entry["response_meta"].items()}
+            if entry.get("has_elements"):
+                out["elements"] = [_clone_node(el) for el in entry.get("elements") or ()]
+        else:
+            out = _clone_value(entry.get("response") or {})
         out["cached"] = True
         out["cache_age_ms"] = max(0, int(age_ms))
         return out
@@ -355,37 +394,49 @@ class UiaSnapshotCache:
         skey = str(selector_key or DEFAULT_SELECTOR_KEY)
         eff_depth = int(depth) if depth is not None else (int(cache_key[2]) if isinstance(cache_key, tuple) and len(cache_key) >= 4 else None)
         eff_max = int(max_nodes) if max_nodes is not None else (int(cache_key[3]) if isinstance(cache_key, tuple) and len(cache_key) >= 4 else None)
-        elements = [el for el in (resp.get("elements") or ()) if isinstance(el, dict)]
+
+        has_elements = "elements" in resp and isinstance(resp.get("elements"), list)
+        stored_elements = tuple(
+            _clone_node(el) for el in (resp.get("elements") or ()) if isinstance(el, dict)
+        )
+        response_meta = {k: _clone_value(v) for k, v in resp.items() if k != "elements"}
+        layout_hash = _extract_layout_hash(resp)
+        active_hwnd = _extract_active_hwnd(resp)
+        active_window = _extract_active_window(resp)
+        mutation_seq = _extract_mutation_seq(resp)
+
         entry = {
             "stored_at": now,
-            "response": copy.deepcopy(resp),
-            "elements": copy.deepcopy(elements),
-            "layout_hash": _extract_layout_hash(resp),
-            "active_hwnd": _extract_active_hwnd(resp),
-            "active_window": _extract_active_window(resp),
-            "mutation_seq": _extract_mutation_seq(resp),
+            "response_meta": response_meta,
+            "has_elements": has_elements,
+            "elements": stored_elements,
+            "layout_hash": layout_hash,
+            "active_hwnd": active_hwnd,
+            "active_window": active_window,
+            "mutation_seq": mutation_seq,
             "depth": eff_depth,
             "max_nodes": eff_max,
             "target_key": tkey,
             "selector_key": skey,
         }
         diff_key = (tkey, skey)
+        baseline = {
+            "stored_at": now,
+            "elements": stored_elements,
+            "layout_hash": layout_hash,
+            "active_hwnd": active_hwnd,
+            "active_window": active_window,
+            "mutation_seq": mutation_seq,
+            "depth": eff_depth,
+            "max_nodes": eff_max,
+        }
         with self._lock:
             self._ttl_entries[cache_key] = entry
             self._ttl_entries.move_to_end(cache_key)
             while len(self._ttl_entries) > self._max_entries:
                 self._ttl_entries.popitem(last=False)
 
-            self._diff_baselines[diff_key] = {
-                "stored_at": now,
-                "elements": copy.deepcopy(elements),
-                "layout_hash": entry["layout_hash"],
-                "active_hwnd": entry["active_hwnd"],
-                "active_window": entry["active_window"],
-                "mutation_seq": entry["mutation_seq"],
-                "depth": eff_depth,
-                "max_nodes": eff_max,
-            }
+            self._diff_baselines[diff_key] = baseline
             self._diff_baselines.move_to_end(diff_key)
             while len(self._diff_baselines) > self._max_entries:
                 self._diff_baselines.popitem(last=False)
@@ -397,7 +448,8 @@ class UiaSnapshotCache:
             if base is None:
                 return None
             self._diff_baselines.move_to_end(diff_key)
-            return copy.deepcopy(base)
+            # diff_uia_elements only reads elements; share immutable tuple directly
+            return dict(base)
 
     def invalidate_target(self, target_name=None, *, clear_diff: bool = False) -> int:
         tkey = _norm_target(target_name)

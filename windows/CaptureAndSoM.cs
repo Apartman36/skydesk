@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -107,6 +108,8 @@ namespace WinSshGui
         private static readonly object _aLock = new object();
         private static readonly DibSurface _capSurface = new DibSurface();
         private static readonly DibSurface _winSurface = new DibSurface();
+        private static long _winSurfaceLastUseTicks = 0L;
+        private static readonly long WinSurfaceIdleTicks = Stopwatch.Frequency * 60L;
         private static byte[] _scanBuf;
         private static int _capGen = 0;
         private static byte[] _prevFrameBuf;
@@ -124,8 +127,8 @@ namespace WinSshGui
 
         private static Rectangle ResolveCaptureBounds(int mon, bool virt, bool actWin, Rectangle? reg)
         {
-            Win32.EnsureThreadDpiAware();
-            Rectangle vs = Win32.GetVirtualScreenBounds();
+            DisplaySnapshot disp = Win32.GetDisplaySnapshot();
+            Rectangle vs = disp.VirtualBounds;
             if (reg.HasValue)
             {
                 Rectangle clipped = Rectangle.Intersect(reg.Value, vs);
@@ -155,9 +158,9 @@ namespace WinSshGui
                 if (!TryGetPrimaryBounds(out pb)) throw new AgentException("invalid_monitor", "No monitors", -1, 0);
                 return pb;
             }
-            List<MonitorEntry> mons = Win32.EnumerateMonitors();
-            if (mon < 0 || mon >= mons.Count)
-                throw new AgentException("invalid_monitor", "Invalid monitor", mon, mons.Count);
+            MonitorEntry[] mons = disp.Monitors;
+            if (mon < 0 || mon >= mons.Length)
+                throw new AgentException("invalid_monitor", "Invalid monitor", mon, mons.Length);
             return mons[mon].Bounds;
         }
 
@@ -449,50 +452,58 @@ namespace WinSshGui
                 _bFont = new Font(FontFamily.GenericSansSerif, 9f, FontStyle.Bold, GraphicsUnit.Point);
             Font badgeFont = _bFont;
 
-            using (Graphics g = Graphics.FromImage(outBmp))
-            using (SolidBrush whiteBrush = new SolidBrush(Color.White))
-            using (Pen whitePen = new Pen(Color.White, 1f))
-            using (Pen haloPen = new Pen(Color.FromArgb(-16777216), 1f))
+            int[] palRgb = new int[] { 0xE53935, 0x1E88E5, 0x2E7D32, 0xF57C00, 0x8E24AA };
+            Pen[] boxPens = new Pen[palRgb.Length];
+            SolidBrush[] badgeBgs = new SolidBrush[palRgb.Length];
+            try
             {
-                g.SmoothingMode = SmoothingMode.HighSpeed;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-
-                int nextIdx = 0;
-                for (int pass = 0; pass < 2 && nextIdx < maxN; pass++)
-                for (int i = 0; i < uia.Count && nextIdx < maxN; i++)
+                for (int pi = 0; pi < palRgb.Length; pi++)
                 {
-                    Dictionary<string, object> el = uia[i];
-                    bool isTxt = string.Equals(GetStr(el, "role", ""), "Text", StringComparison.OrdinalIgnoreCase);
-                    if ((pass == 0) == isTxt) continue;
-                    int[] r = el["rect"] as int[];
-                    if (r == null || r.Length < 4) continue;
-                    Rectangle inter = Rectangle.Intersect(new Rectangle(r[0], r[1], r[2], r[3]), bounds);
-                    if (inter.Width < 4 || inter.Height < 4) continue;
+                    Color pc = Color.FromArgb(unchecked((int)0xFF000000u) | palRgb[pi]);
+                    boxPens[pi] = new Pen(pc, 2f);
+                    badgeBgs[pi] = new SolidBrush(pc);
+                }
 
-                    string rl = "|" + GetStr(el, "role", "").ToLowerInvariant() + "|";
-                    if (rl == "|document|" && inter.Width > bounds.Width * 0.85 && inter.Height > bounds.Height * 0.85)
-                        continue;
+                using (Graphics g = Graphics.FromImage(outBmp))
+                using (SolidBrush whiteBrush = new SolidBrush(Color.White))
+                using (Pen whitePen = new Pen(Color.White, 1f))
+                using (Pen haloPen = new Pen(Color.FromArgb(-16777216), 1f))
+                {
+                    g.SmoothingMode = SmoothingMode.HighSpeed;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-                    int idx = ++nextIdx;
-                    var copy = new Dictionary<string, object>(el);
-                    copy["index"] = idx;
-                    indexed.Add(copy);
-                    byIndex[idx] = copy;
-
-                    int dx = Math.Max(0, Math.Min(outW - 2, (int)Math.Round((inter.X - bounds.X) / sx)));
-                    int dy = Math.Max(0, Math.Min(outH - 2, (int)Math.Round((inter.Y - bounds.Y) / sy)));
-                    int dw = Math.Max(4, Math.Min(outW - dx - 1, (int)Math.Round(inter.Width / sx)));
-                    int dh = Math.Max(4, Math.Min(outH - dy - 1, (int)Math.Round(inter.Height / sy)));
-
-                    Color col = Color.FromArgb(unchecked((int)0xFF000000u) | (
-                        "|button|splitbutton|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0xE53935
-                        : "|edit|combobox|document|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0x1E88E5
-                        : "|hyperlink|menuitem|tabitem|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0x2E7D32
-                        : "|checkbox|radiobutton|slider|spinner|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0xF57C00 : 0x8E24AA));
-                    using (Pen boxPen = new Pen(col, 2f))
-                    using (SolidBrush badgeBg = new SolidBrush(col))
+                    int nextIdx = 0;
+                    for (int pass = 0; pass < 2 && nextIdx < maxN; pass++)
+                    for (int i = 0; i < uia.Count && nextIdx < maxN; i++)
                     {
-                        g.DrawRectangle(boxPen, dx, dy, dw, dh);
+                        Dictionary<string, object> el = uia[i];
+                        bool isTxt = string.Equals(GetStr(el, "role", ""), "Text", StringComparison.OrdinalIgnoreCase);
+                        if ((pass == 0) == isTxt) continue;
+                        int[] r = el["rect"] as int[];
+                        if (r == null || r.Length < 4) continue;
+                        Rectangle inter = Rectangle.Intersect(new Rectangle(r[0], r[1], r[2], r[3]), bounds);
+                        if (inter.Width < 4 || inter.Height < 4) continue;
+
+                        string rl = "|" + GetStr(el, "role", "").ToLowerInvariant() + "|";
+                        if (rl == "|document|" && inter.Width > bounds.Width * 0.85 && inter.Height > bounds.Height * 0.85)
+                            continue;
+
+                        int idx = ++nextIdx;
+                        var copy = new Dictionary<string, object>(el);
+                        copy["index"] = idx;
+                        indexed.Add(copy);
+                        byIndex[idx] = copy;
+
+                        int dx = Math.Max(0, Math.Min(outW - 2, (int)Math.Round((inter.X - bounds.X) / sx)));
+                        int dy = Math.Max(0, Math.Min(outH - 2, (int)Math.Round((inter.Y - bounds.Y) / sy)));
+                        int dw = Math.Max(4, Math.Min(outW - dx - 1, (int)Math.Round(inter.Width / sx)));
+                        int dh = Math.Max(4, Math.Min(outH - dy - 1, (int)Math.Round(inter.Height / sy)));
+
+                        int cIdx = "|button|splitbutton|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0
+                            : "|edit|combobox|document|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 1
+                            : "|hyperlink|menuitem|tabitem|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 2
+                            : "|checkbox|radiobutton|slider|spinner|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 3 : 4;
+                        g.DrawRectangle(boxPens[cIdx], dx, dy, dw, dh);
                         string lbl = idx.ToString(CultureInfo.InvariantCulture);
                         SizeF sz = g.MeasureString(lbl, badgeFont);
                         int bw = (int)Math.Ceiling(sz.Width) + 4;
@@ -502,10 +513,18 @@ namespace WinSshGui
                         int bx = Math.Max(1, Math.Min(outW - bw - 2, dx + ix));
                         int by = Math.Max(1, Math.Min(outH - bh - 2, dy + iy));
                         g.DrawRectangle(haloPen, bx - 1, by - 1, bw + 2, bh + 2);
-                        g.FillRectangle(badgeBg, bx, by, bw, bh);
+                        g.FillRectangle(badgeBgs[cIdx], bx, by, bw, bh);
                         g.DrawRectangle(whitePen, bx, by, bw, bh);
                         g.DrawString(lbl, badgeFont, whiteBrush, bx + 2, by);
                     }
+                }
+            }
+            finally
+            {
+                for (int pi = 0; pi < palRgb.Length; pi++)
+                {
+                    if (boxPens[pi] != null) boxPens[pi].Dispose();
+                    if (badgeBgs[pi] != null) badgeBgs[pi].Dispose();
                 }
             }
 
@@ -552,7 +571,9 @@ namespace WinSshGui
 
                 try
                 {
+                    // Reuse _winSurface across PrintWindow calls (resized only when dimensions change)
                     _winSurface.Ensure(ww, wh);
+                    _winSurfaceLastUseTicks = Stopwatch.GetTimestamp();
                     bool printed = Win32.PrintWindow(bgWin.Hwnd, _winSurface.Hdc, Win32.PW_RENDERFULLCONTENT);
                     if (!printed) printed = Win32.PrintWindow(bgWin.Hwnd, _winSurface.Hdc, 0u);
                     if (!printed)
@@ -564,9 +585,10 @@ namespace WinSshGui
                         throw new AgentException("capture_failed", "Capture failed", 0, 0);
                     Win32.GdiFlush();
                 }
-                finally
+                catch
                 {
                     _winSurface.Dispose();
+                    throw;
                 }
                 _capGen++;
                 resp["captured_window"] = new Dictionary<string, object>
@@ -577,6 +599,8 @@ namespace WinSshGui
             }
             else
             {
+                if (_winSurface.Hdc != IntPtr.Zero && (Stopwatch.GetTimestamp() - _winSurfaceLastUseTicks) >= WinSurfaceIdleTicks)
+                    _winSurface.Dispose();
                 b = ResolveCaptureBounds(monitorIndex, virtualScreen, activeWindow, region);
                 CalcScaledSize(b.Width, b.Height, maxWidth, out outW, out outH);
                 CaptureScreenToSurface(b, outW, outH, _capSurface);
@@ -652,6 +676,7 @@ namespace WinSshGui
             bool redactIncomplete = false;
             IntPtr targetHwndForAnnotate = (bgWin != null) ? bgWin.Hwnd : Win32.GetForegroundWindow();
             int annotMax = Math.Max(1, Math.Min(300, GetInt(req, "annotate_max", 60)));
+            Stopwatch uiaPhaseSw = Stopwatch.StartNew();
             if (annotate)
             {
                 UiaExtras annotEx = redactPasswords ? new UiaExtras() : null;
@@ -686,7 +711,10 @@ namespace WinSshGui
                 int outW, outH;
                 string frameHash;
                 bool isBlankFrame, isUniformFrame;
-                if (hasPreCapture && _capGen == preCapGen && _capSurface.Width == preOutW && _capSurface.Height == preOutH && _capSurface.Bits != IntPtr.Zero)
+                // Re-capture fresh pixels after UIA annotation walk (or slow redaction walk) so badges always match the returned frame
+                bool canReusePre = hasPreCapture && !annotate && uiaPhaseSw.ElapsedMilliseconds <= 50 &&
+                    _capGen == preCapGen && _capSurface.Width == preOutW && _capSurface.Height == preOutH && _capSurface.Bits != IntPtr.Zero;
+                if (canReusePre)
                 {
                     b = preB; outW = preOutW; outH = preOutH;
                     frameHash = preFrameHash;
