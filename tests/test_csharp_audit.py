@@ -1031,12 +1031,12 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("else Win32.CheckHardwareKillSwitch();", human_src)
         m_uni = re.search(r"public static void SendUnicodeText\(.*?\n        \}", input_src, re.DOTALL)
         self.assertIsNotNone(m_uni)
-        self.assertIn("CheckHardwareKillSwitch();", m_uni.group(0))
+        self.assertIn("CheckMutatingAllowed();", m_uni.group(0))
 
-        # 7. CI binary cap updated to 172000 with /warn:4 /warnaserror /optimize preserved
+        # 7. CI binary cap updated to 184320 (180 KB) with /warn:4 /warnaserror /optimize preserved
         ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("/warn:4 /warnaserror /optimize", ci_src)
-        self.assertIn("172000", ci_src)
+        self.assertIn("184320", ci_src)
         self.assertIn("--profile\", \"realtime\"", ci_src)
 
         # 8. Docs use .gemini/config/mcp_config.json (never wrong antigravity-cli path)
@@ -1247,7 +1247,7 @@ class TestCSharpV20Audit(unittest.TestCase):
             self.assertIn(pinv, win_src, f"Missing P/Invoke {pinv!r} in WindowManager.cs")
         self.assertIn('"TrayUi.cs"', setup_src)
         self.assertIn("win_ssh_gui/data/windows/TrayUi.cs", ci_src)
-        self.assertIn("172000", ci_src)
+        self.assertIn("184320", ci_src)
 
         # 9. Wave 3 audit hardening invariants (P0-1, P1-1..P1-5, P2-1..P2-6)
         uia_src = self.cs_files["UiaTree.cs"]
@@ -1288,7 +1288,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         # P1-5: ControlPanelForm.Dispose must call base.Dispose(disposing) BEFORE DisposeFonts()
         cf_idx = tray_src.find("internal sealed class ControlPanelForm")
         cf_disp_idx = tray_src.find("protected override void Dispose(bool disposing)", cf_idx)
-        cf_disp = tray_src[cf_disp_idx:cf_disp_idx + 600]
+        cf_disp = tray_src[cf_disp_idx:cf_disp_idx + 900]
         self.assertTrue(0 < cf_disp.find("base.Dispose(disposing);") < cf_disp.find("DisposeFonts();"))
 
     def test_v510_fluent2_glass_themes_and_win10_win11_invariants(self):
@@ -1344,9 +1344,8 @@ class TestCSharpV20Audit(unittest.TestCase):
             "WM_ERASEBKGND",
             "DrawBrandLogo(",
             "DrawStatusPill(",
-            "DrawPauseTile(",
-            "DrawReadOnlyTile(",
-            "DrawSegmentedProfile(",
+            "DrawModeSwitcher(",
+            "DrawSegmentedRow(",
             "DrawActivityFeed(",
             '"Segoe UI Variable Display"',
             '"Segoe UI Variable Text"',
@@ -1361,58 +1360,154 @@ class TestCSharpV20Audit(unittest.TestCase):
     def test_v510_two_tab_layout_and_telemetry_invariants(self):
         tray_src = self.cs_files["TrayUi.cs"]
 
-        # 1. Lock-free run burst grouping (>= 15s idle gap) & stats counters in ActionLogRing (zero secrets)
+        # 1. Lock-free run burst grouping (>= 15s idle gap), blocked & view counters in ActionLogRing (zero secrets)
         for tok in (
             "public readonly int RunId;",
+            "public readonly bool IsBlocked;",
             "RUN_GAP_MS = 15000L",
             "NextRunId(",
             "Interlocked.CompareExchange(ref _runState",
-            "GetStats(out long actions, out long clicks, out long keys, out long avgMs, out int runCount)",
             "IsMetaAction(",
+            "IsBlockedError(",
+            "_statScreenViews",
+            "_statBlocked",
+            "_clearGen",
             "StartUtcTicks",
             'safeAct == "click" || safeAct == "click_uia" || safeAct == "drag" || safeAct == "scroll"',
             'safeAct == "key" || safeAct == "type"',
+            'safeAct == "shot" || safeAct == "uia"',
         ):
             with self.subTest(ring_tok=tok):
                 self.assertIn(tok, tray_src)
 
-        # 2. 2-tab switcher (Overview default | Connect), Session Stats, Latency Sparkline, Run History, Bridge Details
+        # 2. 2-tab switcher (Overview | Connect), unified 3-mode switcher, First Run card, Sparkline, Run History, Guided Connect, ? Help + Motion Preview
         for tok in (
             "HIT_TAB_0",
             "HIT_TAB_1",
+            "HIT_HELP",
             "SPARK_MAX_POINTS = 24",
             "DrawTabSwitcher(",
             '"Overview"',
             '"Connect"',
-            "DrawSessionStats(",
-            '"Session Stats"',
-            '"Actions", "Clicks", "Keys", "Avg Speed"',
-            "DrawLatencySparkline(",
-            '"Waiting for agent activity..."',
+            "DrawModeSwitcher(",
+            '"Control", "Watch only", "Stop"',
+            "DrawSummaryAndSparklineCard(",
+            "FirstRunSteps",
             "LinearGradientBrush",
             "DrawRunHistoryCard(",
             '"Run History"',
-            "DrawMcpConfigCard(",
-            "DrawBridgeDetails(",
-            '"Bridge Details"',
-            '"Endpoint", "PID", "RAM", "Privilege", "Session"',
-            '"Non-Elevated"',
-            '"Elevated"',
-            '"Desktop"',
-            "RefreshUptime(",
+            "FormatHumanAction(",
+            "DrawGuidedConnectCard(",
+            '"1. App"',
+            '"2. Tool set"',
+            '"3. Motion"',
+            '"4. Config"',
+            "DrawCompactBridgeCard(",
+            '"Copy diagnostics"',
+            "DrawHelpOverlay(",
+            "DrawMotionPreviewCanvas(",
+            "GetDynamicHintText(",
+            '"Stop SkyDesk"',
         ):
             with self.subTest(tab_tok=tok):
                 self.assertIn(tok, tray_src)
 
-        # 3. HitTest isolates Overview vs Connect controls so hidden tab regions cannot be clicked
+        # 3. HitTest isolates Help vs Overview vs Connect controls so hidden regions cannot be clicked
         m_hit = re.search(r"private int HitTest\(Point pt\)\s*\{.*?\n        \}", tray_src, re.DOTALL)
         self.assertIsNotNone(m_hit, "HitTest method not found")
         hit_body = m_hit.group(0)
-        self.assertIn("if (_activeTab == 0)", hit_body)
+        self.assertIn("if (_showHelp)", hit_body)
+        self.assertIn("if (_ctx.ActiveTab == 0)", hit_body)
         self.assertIn("HIT_TAB_0", hit_body)
         self.assertIn("HIT_TAB_1", hit_body)
-        self.assertIn("HIT_PAUSE", hit_body)
+        self.assertIn("HIT_MODE_BASE", hit_body)
         self.assertIn("HIT_COPY_MCP", hit_body)
+        self.assertIn("HIT_MOTION_BASE", hit_body)
+
+    def test_v510_review_p0_p1_p2_and_defender_safety_invariants(self):
+        tray_src = self.cs_files["TrayUi.cs"]
+        prog_src = self.cs_files["Program.cs"]
+        input_src = self.cs_files["InputSend.cs"]
+        human_src = self.cs_files["HumanInput.cs"]
+        win_src = self.cs_files["WindowManager.cs"]
+
+        # 1. Defender / WDA safety bans: zero ToolTip, zero HKCU\...\Run autostart, zero Startup .lnk, zero irm | iex
+        for forbidden in (
+            "new ToolTip",
+            "System.Windows.Forms.ToolTip",
+            "CurrentVersion\\Run",
+            "CurrentVersion\\\\Run",
+            "WScript.Shell",
+            "irm ",
+            "| iex",
+        ):
+            self.assertNotIn(forbidden, self.src, f"Forbidden Defender/WDA pattern {forbidden!r} found in windows/*.cs")
+
+        # 2. P0-1: CheckMutatingAllowed prevents in-flight Read-Only bypass across InputSend, HumanInput, Program
+        m_cma = re.search(r"public static void CheckMutatingAllowed\(\)\s*\{.*?\n        \}", input_src, re.DOTALL)
+        self.assertIsNotNone(m_cma, "CheckMutatingAllowed missing in InputSend.cs")
+        self.assertIn("CheckHardwareKillSwitch();", m_cma.group(0))
+        self.assertIn("if (Program.IsUiReadOnly)", m_cma.group(0))
+        self.assertIn('"read_only_mode"', m_cma.group(0))
+        for fn in ("MouseClick", "MouseDrag", "MouseScroll", "SendUnicodeText"):
+            m_fn = re.search(rf"public static void {fn}\([^)]+\)\s*\{{.*?\n        \}}", input_src, re.DOTALL)
+            self.assertIsNotNone(m_fn, f"Missing {fn}")
+            self.assertIn("CheckMutatingAllowed();", m_fn.group(0), f"{fn} must call CheckMutatingAllowed()")
+        for fn in ("MoveCursor", "Approach", "ClickAtCurrent", "DragFromCurrent", "ScrollAtCurrent", "TypeText", "SendVkCombo"):
+            m_fn = re.search(rf"(?:public|private) static void {fn}\([^)]+\)\s*\{{.*?\n        \}}", human_src, re.DOTALL)
+            self.assertIsNotNone(m_fn, f"Missing {fn} in HumanInput.cs")
+            self.assertIn("Win32.CheckMutatingAllowed();", m_fn.group(0), f"HumanInput.{fn} must call CheckMutatingAllowed()")
+        self.assertIn('else if (aex.ErrorCode == "read_only_mode") { resp["read_only"] = true; }', prog_src)
+
+        # 3. P1-1..P1-7 & Helium/Neon lifecycle fixes
+        for tok in (
+            "Application.ThreadException += OnTrayThreadException;",
+            "ClientSize.Width <= 1 || ClientSize.Height <= 1",
+            "if (w < 1f) w = 1f;",
+            "RegisterWindowMessage(\"TaskbarCreated\")",
+            "OnTaskbarCreated()",
+            "ShowInTaskbar = false;",
+            "MinimizeBox = false;",
+            "AllowSetForegroundWindow(unchecked((int)pid))",
+            "ShowAlreadyRunningHeadlessNotice(",
+            "MouseButtons.Middle",
+            "if (!Program.IsRunning || TrayUi.IsStopRequested)",
+            "if (WindowState == FormWindowState.Minimized) return;",
+            "if (!IsDisposed) Invalidate();",
+            "public static bool BeginAction(string action)",
+            "g.Clear(_isWin11 ? Color.FromArgb(0, 0, 0, 0) : t.Opaque(0));",
+            "g.MeasureString(txt, font, int.MaxValue, mf).Width",
+            "0xFF526071u",
+            "\"--human\"",
+            "\"--token-file\"",
+            "IsUvxAvailable()",
+            "OpenConfigFolderSafe(",
+            "WingetUvInstallCmd",
+        ):
+            with self.subTest(fix_tok=tok):
+                self.assertIn(tok, tray_src)
+
+        # DoubleClick must NOT be subscribed alongside MouseClick (causes open/close flicker)
+        self.assertNotIn("_notifyIcon.DoubleClick", tray_src)
+
+        # P1-2: ControlPanelForm.Dispose order (_refreshTimer & Region=null BEFORE base.Dispose; _surface, _win10Region, fonts AFTER)
+        cf_idx = tray_src.find("internal sealed class ControlPanelForm")
+        cf_disp_idx = tray_src.find("protected override void Dispose(bool disposing)", cf_idx)
+        cf_disp = tray_src[cf_disp_idx:cf_disp_idx + 900]
+        base_pos = cf_disp.find("base.Dispose(disposing);")
+        self.assertTrue(0 < cf_disp.find("_refreshTimer.Stop()") < base_pos)
+        self.assertTrue(0 < cf_disp.find("Region = null;") < base_pos)
+        self.assertTrue(base_pos < cf_disp.find("_surface.Dispose();"))
+        self.assertTrue(base_pos < cf_disp.find("_win10Region.Dispose();"))
+        self.assertTrue(base_pos < cf_disp.find("DisposeFonts();"))
+
+        # P1-7: PrivateUsage / PROCESS_MEMORY_COUNTERS_EX / GetSelfPrivateRamMb
+        for tok in ("PROCESS_MEMORY_COUNTERS_EX", "PrivateUsage", "GetSelfPrivateRamMb()", "RegisterWindowMessage(", "SHOpenFolderAndSelectItems("):
+            self.assertIn(tok, win_src)
+        self.assertIn("Win32.GetSelfPrivateRamMb()", tray_src)
+
+        # Single InstalledFontCollection call in ControlPanelForm static ctor
+        self.assertEqual(tray_src.count("new InstalledFontCollection()"), 1)
 
 
 if __name__ == "__main__":

@@ -206,6 +206,7 @@ namespace WinSshGui
 
         private static void MoveCursor(int tx, int ty, HumanProfile p, ref SplitMix64 rng, bool allowOv, double durMult)
         {
+            Win32.CheckMutatingAllowed();
             float[] v = p.V;
             Rectangle vs = Win32.GetVirtualScreenBounds();
             bool hasVs = vs.Width > 0 && vs.Height > 0;
@@ -287,6 +288,7 @@ namespace WinSshGui
                 if (i < steps && now >= targetTicks + stepTicks) continue;
                 if (now < targetTicks) WaitUntilTicks(targetTicks);
                 CheckCursorNotInterruptedLagSafe(expX, expY, prevX, prevY, dist);
+                Win32.CheckMutatingAllowed();
 
                 int ix, iy;
                 if (i == steps) { ix = tx; iy = ty; }
@@ -332,6 +334,7 @@ namespace WinSshGui
 
         public static void Approach(int tx, int ty, HumanProfile p, ref SplitMix64 rng, bool allowOv)
         {
+            Win32.CheckMutatingAllowed();
             float[] v = p.V;
             bool tb = BeginTimer1ms();
             try
@@ -345,6 +348,7 @@ namespace WinSshGui
         public static void ClickAtCurrent(int x, int y, bool rb, bool dbl, bool mb, HumanProfile p, ref SplitMix64 rng)
         {
             float[] v = p.V;
+            Win32.CheckMutatingAllowed();
             Win32.CheckPointTargetAccess(x, y);
             Win32.CheckCursorNotInterrupted(x, y);
             uint down = mb ? 0x0020u : (rb ? 0x0008u : 0x0002u), up = down << 1;
@@ -354,7 +358,7 @@ namespace WinSshGui
             {
                 for (int i = 0; i < times; i++)
                 {
-                    if (i > 0) Win32.CheckCursorNotInterrupted(x, y);
+                    if (i > 0) { Win32.CheckCursorNotInterrupted(x, y); Win32.CheckMutatingAllowed(); }
                     bool released = false;
                     Win32.SendMouseEvent(down, 0u);
                     try { SleepMs(rng.LogNormalMs(v[16], 0.25, (int)v[17], (int)v[18]), false, x, y); Win32.SendMouseEvent(up, 0u); released = true; }
@@ -375,6 +379,7 @@ namespace WinSshGui
         public static void DragFromCurrent(int x1, int y1, int x2, int y2, bool rb, HumanProfile p, ref SplitMix64 rng)
         {
             float[] v = p.V;
+            Win32.CheckMutatingAllowed();
             Win32.CheckPointTargetAccess(x1, y1);
             Win32.CheckCursorNotInterrupted(x1, y1);
             uint down = rb ? 0x0008u : 0x0002u, up = down << 1;
@@ -386,6 +391,7 @@ namespace WinSshGui
                 {
                     int grab = (int)v[21], drop = (int)v[22];
                     SleepMs(rng.LogNormalMs(grab, 0.20, Math.Max(20, grab / 2), grab * 2), true, x1, y1);
+                    Win32.CheckMutatingAllowed();
                     MoveCursor(x2, y2, p, ref rng, false, v[20]);
                     SleepMs(rng.LogNormalMs(drop, 0.20, Math.Max(15, drop / 2), drop * 2), true, x2, y2);
                     Win32.SendMouseEvent(up, 0u);
@@ -404,6 +410,7 @@ namespace WinSshGui
             while (rem > 0L)
             {
                 Win32.CheckCursorNotInterrupted(x, y);
+                Win32.CheckMutatingAllowed();
                 long chunk = Math.Min(rem, unit);
                 Win32.SendMouseEvent(flag, unchecked((uint)(int)(sign * chunk)));
                 rem -= chunk;
@@ -414,6 +421,7 @@ namespace WinSshGui
         public static void ScrollAtCurrent(int x, int y, int delta, int deltaX, HumanProfile p, ref SplitMix64 rng)
         {
             float[] v = p.V;
+            Win32.CheckMutatingAllowed();
             Win32.CheckPointTargetAccess(x, y);
             Win32.CheckCursorNotInterrupted(x, y);
             bool tb = BeginTimer1ms();
@@ -458,6 +466,7 @@ namespace WinSshGui
                     if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') continue;
                     if (trackCur) Win32.CheckCursorNotInterrupted(curX, curY);
                     else Win32.CheckHardwareKillSwitch();
+                    Win32.CheckMutatingAllowed();
 
                     int dwell = rng.LogNormalMs(v[24], 0.25, (int)v[25], (int)v[26]);
                     if (c == '\n' || c == '\r' || c == '\t')
@@ -512,6 +521,7 @@ namespace WinSshGui
         public static void SendVkCombo(ushort[] vks, HumanProfile p, ref SplitMix64 rng)
         {
             if (vks == null || vks.Length == 0) return;
+            Win32.CheckMutatingAllowed();
             float[] v = p.V;
             bool tb = BeginTimer1ms();
             int pressed = 0, n = vks.Length;

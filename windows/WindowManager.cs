@@ -111,6 +111,7 @@ namespace WinSshGui
         [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
         [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
         [DllImport("kernel32.dll")] public static extern bool K32GetProcessMemoryInfo(IntPtr p, out PROCESS_MEMORY_COUNTERS c, uint cb);
+        [DllImport("kernel32.dll")] public static extern bool K32GetProcessMemoryInfo(IntPtr p, out PROCESS_MEMORY_COUNTERS_EX c, uint cb);
         [DllImport("kernel32.dll")] public static extern bool ProcessIdToSessionId(uint pid, out uint sid);
         [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
         [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint a, bool inh, uint pid);
@@ -172,7 +173,11 @@ namespace WinSshGui
         [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint aff);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string lpString);
         [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr ILCreateFromPathW(string path);
+        [DllImport("shell32.dll")] public static extern void ILFree(IntPtr pidl);
+        [DllImport("shell32.dll")] public static extern int SHOpenFolderAndSelectItems(IntPtr pidlFolder, uint cidl, IntPtr apidl, uint dwFlags);
         [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr h, int t, out uint dx, out uint dy);
         [DllImport("user32.dll")] public static extern uint MsgWaitForMultipleObjectsEx(uint n, IntPtr[] p, uint ms, uint m, uint f);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PeekMessage(out MSG m, IntPtr h, uint mn, uint mx, uint rm);
@@ -184,6 +189,13 @@ namespace WinSshGui
         {
             public uint cb, pf;
             public UIntPtr pws, WorkingSetSize, p1, p2, p3, p4, p5, p6;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PROCESS_MEMORY_COUNTERS_EX
+        {
+            public uint cb, pf;
+            public UIntPtr pws, WorkingSetSize, p1, p2, p3, p4, p5, p6, PrivateUsage;
         }
 
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
@@ -316,6 +328,24 @@ namespace WinSshGui
             catch (Exception) { }
             using (Process me = Process.GetCurrentProcess())
                 return Math.Round(me.WorkingSet64 / (1024.0 * 1024.0), 1);
+        }
+
+        public static double GetSelfPrivateRamMb()
+        {
+            try
+            {
+                PROCESS_MEMORY_COUNTERS_EX pmc = new PROCESS_MEMORY_COUNTERS_EX();
+                pmc.cb = (uint)Marshal.SizeOf(typeof(PROCESS_MEMORY_COUNTERS_EX));
+                if (K32GetProcessMemoryInfo(GetCurrentProcess(), out pmc, pmc.cb) && pmc.PrivateUsage != UIntPtr.Zero)
+                    return Math.Round(pmc.PrivateUsage.ToUInt64() / (1024.0 * 1024.0), 1);
+            }
+            catch (Exception) { }
+            try
+            {
+                using (Process me = Process.GetCurrentProcess())
+                    return Math.Round(me.PrivateMemorySize64 / (1024.0 * 1024.0), 1);
+            }
+            catch (Exception) { return GetSelfRamMb(); }
         }
 
         public static void EnsureThreadDpiAware()

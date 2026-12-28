@@ -40,6 +40,8 @@ namespace WinSshGui
 
         internal static string AppVersion { get { return VERSION; } }
         internal static int Port { get { return _port; } }
+        internal static string TokenPath { get { return _tokP ?? ""; } }
+        internal static bool IsRunning { get { return _running; } }
         internal static int SelfPid { get { return CurPid; } }
         internal static int SelfSid { get { return CurSid; } }
         internal static int ActiveClientCount { get { return Interlocked.CompareExchange(ref _actCli, 0, 0); } }
@@ -140,6 +142,7 @@ namespace WinSshGui
 
             string sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
             _tokP = Path.Combine(sshDir, "win-ssh-gui.token");
+            bool hasTokenArg = false;
 
             bool? trayArg = null;
             bool trayAllowCapture = false;
@@ -153,6 +156,7 @@ namespace WinSshGui
                 else if (args[i] == "--token-file" && i + 1 < args.Length)
                 {
                     _tokP = args[++i];
+                    hasTokenArg = true;
                 }
                 else if (args[i] == "--allow-v1")
                 {
@@ -175,14 +179,30 @@ namespace WinSshGui
                     trayAllowCapture = true;
                 }
             }
-            bool trayRequested = trayArg.HasValue ? trayArg.Value : (args.Length == 0);
+            bool manualLaunch = (args.Length == 0);
+            if (manualLaunch && !hasTokenArg)
+            {
+                try
+                {
+                    string lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    if (!string.IsNullOrEmpty(lad))
+                    {
+                        string localTok = Path.Combine(Path.Combine(lad, "win-ssh-gui"), "win-ssh-gui.token");
+                        if (File.Exists(localTok) || !File.Exists(_tokP)) _tokP = localTok;
+                    }
+                }
+                catch (Exception) { }
+            }
+            bool trayRequested = trayArg.HasValue ? trayArg.Value : manualLaunch;
 
             bool createdNew;
             using (Mutex mutex = new Mutex(true, "Local\\WinSshGui-Listener-" + _port, out createdNew))
             {
                 if (!createdNew)
                 {
-                    if (trayRequested) TrayUi.NotifyExistingInstanceShow(_port);
+                    bool notified = trayRequested && TrayUi.NotifyExistingInstanceShow(_port);
+                    if (!notified && manualLaunch && TrayUi.CanHostTrayUi())
+                        TrayUi.ShowAlreadyRunningHeadlessNotice(_port);
                     return;
                 }
 
@@ -217,7 +237,7 @@ namespace WinSshGui
                     throw;
                 }
 
-                if (trayRequested) TrayUi.Start(_port, trayAllowCapture);
+                if (trayRequested) TrayUi.Start(_port, trayAllowCapture, manualLaunch);
 
                 while (_running)
                 {
@@ -594,8 +614,7 @@ namespace WinSshGui
             IntPtr savedUserFg = preserveFocus ? Win32.GetForegroundWindow() : IntPtr.Zero;
             if (batchDepth == 0) Win32.HasExpCur = false;
 
-            bool trayTracked = (batchDepth == 0);
-            if (trayTracked) TrayUi.BeginAction(action);
+            bool trayTracked = (batchDepth == 0) && TrayUi.BeginAction(action);
 
             try
             {
@@ -952,18 +971,19 @@ namespace WinSshGui
                         string typeText = GetStr(req, "text", "");
                         if (GetBool(req, "clear"))
                         {
-                            Win32.CheckHardwareKillSwitch();
+                            Win32.CheckMutatingAllowed();
                             SendKeyWithLayout(Win32.GetForegroundWindow(), new ushort[] { 0x11, 0x41 }, typeEnsureEn, typeHp, ref typeRng); PauseOrSleep(typeHp, ref typeRng, 40);
-                            Win32.CheckHardwareKillSwitch();
+                            Win32.CheckMutatingAllowed();
                             SendKeyOrHuman(new ushort[] { 0x08 }, typeHp, ref typeRng); PauseOrSleep(typeHp, ref typeRng, 40);
                         }
                         if (GetBool(req, "paste") && !string.IsNullOrEmpty(typeText))
                         {
-                            Win32.CheckHardwareKillSwitch();
+                            Win32.CheckMutatingAllowed();
                             int pasteDelayMs = Win32.Clamp(GetInt(req, "paste_delay_ms", 150), 50, 1000);
                             if (typeHp != null)
                             {
                                 HumanInput.SleepPause(typeHp, ref typeRng, 1);
+                                Win32.CheckMutatingAllowed();
                                 IntPtr fgPrePaste = Win32.GetForegroundWindow();
                                 if (!CheckExpectProcessOnHwnd(fgPrePaste, req, resp)) break;
                                 Win32.CheckTargetWindowAccess(fgPrePaste, true);
@@ -972,7 +992,7 @@ namespace WinSshGui
                             ClipboardSnapshot snap = StaWorker.SaveAndSetClipboard(typeText, out seqAfterSet);
                             try
                             {
-                                Win32.CheckHardwareKillSwitch();
+                                Win32.CheckMutatingAllowed();
                                 SendKeyWithLayout(Win32.GetForegroundWindow(), new ushort[] { 0x11, 0x56 }, typeEnsureEn, typeHp, ref typeRng);
                                 Win32.SleepInterruptible(pasteDelayMs);
                             }
@@ -984,14 +1004,14 @@ namespace WinSshGui
                         }
                         else
                         {
-                            Win32.CheckHardwareKillSwitch();
+                            Win32.CheckMutatingAllowed();
                             if (typeHp != null) HumanInput.TypeText(typeText, typeHp, ref typeRng);
                             else Win32.SendUnicodeText(typeText);
                         }
                         if (GetBool(req, "press_enter"))
                         {
                             PauseOrSleep(typeHp, ref typeRng, 40);
-                            Win32.CheckHardwareKillSwitch();
+                            Win32.CheckMutatingAllowed();
                             SendKeyOrHuman(new ushort[] { 0x0D }, typeHp, ref typeRng);
                         }
                         Win32.SleepInterruptible(ClampWait(req, "wait_ms", 150));
@@ -1025,6 +1045,7 @@ namespace WinSshGui
                         ushort[] vkArr = vks.ToArray();
                         bool keyEnsureEn = req.ContainsKey("ensure_en_layout") ? GetBool(req, "ensure_en_layout") : Win32.IsChordHotkey(vkArr);
                         SplitMix64 keyRng = (keyHp != null) ? HumanInput.CreateRng(req) : default(SplitMix64);
+                        Win32.CheckMutatingAllowed();
                         SendKeyWithLayout(fgKey, vkArr, keyEnsureEn, keyHp, ref keyRng);
                         Win32.SleepInterruptible(ClampWait(req, "wait_ms", 200));
                         AttachPostAction(req, resp, batchDepth);
@@ -1034,6 +1055,7 @@ namespace WinSshGui
                         string mode = req.ContainsKey("mode") ? GetStr(req, "mode", "").Trim().ToLowerInvariant() : (req.ContainsKey("text") ? "set" : "get");
                         if (mode == "set")
                         {
+                            Win32.CheckMutatingAllowed();
                             string setText = GetStr(req, "text", "");
                             bool clipOk = StaWorker.SetClipboardVerified(setText);
                             resp["mode"] = "set";
@@ -1256,6 +1278,7 @@ namespace WinSshGui
                 else if (aex.ErrorCode == "point_off_screen") { resp["x"] = aex.Arg1; resp["y"] = aex.Arg2; }
                 else if (aex.ErrorCode == "target_elevated") { resp["target_integrity"] = aex.Arg1; resp["agent_integrity"] = aex.Arg2; }
                 else if (aex.ErrorCode == "user_interrupted") { resp["delta_px"] = aex.Arg1; resp["threshold_px"] = aex.Arg2; if (_uiPaused) resp["paused"] = true; }
+                else if (aex.ErrorCode == "read_only_mode") { resp["read_only"] = true; }
                 else if (aex.ErrorCode == "window_not_found") { resp["open_windows"] = OpenWins(); }
                 AttachSession(resp, sessionId, isActiveConsole);
             }

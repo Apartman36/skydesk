@@ -356,6 +356,15 @@ namespace WinSshGui
             }
         }
 
+        public static void CheckMutatingAllowed()
+        {
+            CheckHardwareKillSwitch();
+            if (Program.IsUiReadOnly)
+            {
+                throw new AgentException("read_only_mode", "Read-only mode active in SkyDesk tray", 0, 0);
+            }
+        }
+
         public static void CheckCursorNotInterrupted(int expX, int expY)
         {
             CheckHardwareKillSwitch();
@@ -514,7 +523,7 @@ namespace WinSshGui
 
         public static void MouseClick(int x, int y, bool rb, bool dbl, bool mb)
         {
-            CheckHardwareKillSwitch();
+            CheckMutatingAllowed();
             ValidatePointOnMonitor(x, y);
             CheckPointTargetAccess(x, y);
             uint down = mb ? 0x0020u : (rb ? 0x0008u : 0x0002u);
@@ -523,11 +532,12 @@ namespace WinSshGui
             bool atomic = vs.Width > 0 && vs.Height > 0;
             int nx = atomic ? NormAbs(x, vs.X, vs.Width) : 0;
             int ny = atomic ? NormAbs(y, vs.Y, vs.Height) : 0;
-            if (!atomic) { SetCursorChecked(x, y); Thread.Sleep(25); CheckHardwareKillSwitch(); }
+            if (!atomic) { SetCursorChecked(x, y); Thread.Sleep(25); CheckMutatingAllowed(); }
             uint mf = 0xC001u; // MOUSEEVENTF_MOVE | ABSOLUTE | VIRTUALDESK
             int times = dbl ? 2 : 1;
             for (int i = 0; i < times; i++)
             {
+                if (i > 0) CheckMutatingAllowed();
                 SendInputsChecked(atomic
                     ? new INPUT[] { MakeMouseInput(nx, ny, mf, 0), MakeMouseInput(0, 0, down, 0), MakeMouseInput(0, 0, up, 0) }
                     : new INPUT[] { MakeMouseInput(0, 0, down, 0), MakeMouseInput(0, 0, up, 0) });
@@ -538,6 +548,7 @@ namespace WinSshGui
 
         public static void MouseDrag(int x1, int y1, int x2, int y2, int steps, int ms, bool rb)
         {
+            CheckMutatingAllowed();
             ValidatePointOnMonitor(x1, y1);
             ValidatePointOnMonitor(x2, y2);
             CheckPointTargetAccess(x1, y1);
@@ -552,6 +563,7 @@ namespace WinSshGui
             RecordExpectedCursor(expX, expY);
             Thread.Sleep(35);
             CheckCursorNotInterrupted(expX, expY);
+            CheckMutatingAllowed();
             SendMouseEvent(down, 0);
             bool released = false;
             try
@@ -560,6 +572,7 @@ namespace WinSshGui
                 for (int i = 1; i <= steps; i++)
                 {
                     CheckCursorNotInterrupted(expX, expY);
+                    CheckMutatingAllowed();
                     int nx = x1 + (int)Math.Round((x2 - x1) * (i / (double)steps));
                     int ny = y1 + (int)Math.Round((y2 - y1) * (i / (double)steps));
                     SetCursorChecked(nx, ny);
@@ -580,12 +593,13 @@ namespace WinSshGui
 
         public static void MouseScroll(int x, int y, int delta, int deltaX)
         {
-            CheckHardwareKillSwitch();
+            CheckMutatingAllowed();
             ValidatePointOnMonitor(x, y);
             CheckPointTargetAccess(x, y);
             SetCursorChecked(x, y);
             RecordExpectedCursor(x, y);
             SleepInterruptible(25);
+            CheckMutatingAllowed();
             if (delta != 0) SendMouseEvent(0x0800u, unchecked((uint)delta));
             if (deltaX != 0) SendMouseEvent(0x01000u, unchecked((uint)deltaX));
         }
@@ -640,7 +654,7 @@ namespace WinSshGui
             List<INPUT> batch = new List<INPUT>(maxChunk);
             for (int i = 0; i < text.Length; i++)
             {
-                CheckHardwareKillSwitch();
+                CheckMutatingAllowed();
                 char c = text[i];
                 if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') continue;
                 if (c == '\n' || c == '\r' || c == '\t')

@@ -28,7 +28,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sz = (Get-Item win-ssh-gui.exe).Length
           Write-Host "Compiled win-ssh-gui.exe successfully ($sz bytes)"
-          if ($sz -gt 172000) { throw "Unexpected binary size: $sz bytes (limit 172000)" }
+          if ($sz -gt 184320) { throw "Unexpected binary size: $sz bytes (limit 184320)" }
       - name: Run live Windows --local E2E smoke test (v5.1.0)
         shell: pwsh
         run: |
@@ -39,7 +39,7 @@ jobs:
             Write-Host $initJson
             $init = $initJson | ConvertFrom-Json
             if (-not $init.ok) { throw "init --local failed" }
-            if ($init.exe_bytes -gt 172000) { throw "Unexpected local exe size: $($init.exe_bytes)" }
+            if ($init.exe_bytes -gt 184320) { throw "Unexpected local exe size: $($init.exe_bytes)" }
 
             $docJson = python cli/win-ssh-gui doctor --local --gui-port $port --local-dir $tmpDir | Out-String
             Write-Host $docJson
