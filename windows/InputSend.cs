@@ -343,10 +343,15 @@ namespace WinSshGui
 
         public static void CheckHardwareKillSwitch()
         {
+            if (Program.IsUiPaused)
+            {
+                throw new AgentException("user_interrupted", "Paused from SkyDesk tray", 0, 0);
+            }
             if ((GetAsyncKeyState(0x11) & 0x8000) != 0 &&
                 (GetAsyncKeyState(0x12) & 0x8000) != 0 &&
                 (GetAsyncKeyState(0x13) & 0x8000) != 0)
             {
+                Program.OnHardwareKillSwitchTriggered();
                 throw new AgentException("user_interrupted", "Hardware kill-switch (Ctrl+Alt+Pause)", 0, 0);
             }
         }

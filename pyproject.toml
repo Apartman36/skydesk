@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skydesk"
-version = "5.0.0"
-description = "SkyDesk (formerly win-ssh-gui): Open-source 112.5 KB C# Windows 10/11 GUI bridge (local + SSH fleet, 0 pip deps, 23.7 MB idle / 87.2 MB peak WS), native CUIAutomation8 patterns + 32bpp DIB/PrintWindow, hardware kill-switch, CLI + 14/7/6-tool (full/core/realtime) MCP server"
+version = "5.1.0"
+description = "SkyDesk (formerly win-ssh-gui): Open-source native C# Windows 10/11 GUI bridge with optional System Tray control panel (local + SSH fleet, 0 pip deps), native CUIAutomation8 patterns + 32bpp DIB/PrintWindow, hardware kill-switch & Read-Only mode, CLI + 14/7/6-tool (full/core/realtime) MCP server"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"

@@ -1,4 +1,4 @@
-"""Static audit of modular windows/*.cs for v5.0.0 features, packaging & C# 5 compatibility."""
+"""Static audit of modular windows/*.cs for v5.1.0 features, packaging & C# 5 compatibility."""
 import json
 import os
 import py_compile
@@ -15,6 +15,7 @@ EXPECTED_CS_FILES = (
     "InputSend.cs",
     "Program.cs",
     "ProtocolAuth.cs",
+    "TrayUi.cs",
     "UiaTree.cs",
     "WindowManager.cs",
 )
@@ -58,18 +59,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_schemas = (REPO_ROOT / "win_ssh_gui" / "mcp" / "schemas.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "5.0.0"', pyproject)
-        self.assertIn('__version__ = "5.0.0"', pkg_init)
-        self.assertIn('VERSION = "5.0.0"', cli_src)
-        self.assertIn('VERSION = "5.0.0"', mcp_schemas)
-        self.assertIn('private const string VERSION = "5.0.0";', self.src)
+        self.assertIn('version = "5.1.0"', pyproject)
+        self.assertIn('__version__ = "5.1.0"', pkg_init)
+        self.assertIn('VERSION = "5.1.0"', cli_src)
+        self.assertIn('VERSION = "5.1.0"', mcp_schemas)
+        self.assertIn('private const string VERSION = "5.1.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/*.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "5.0.0";',
+            'private const string VERSION = "5.1.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -550,7 +551,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
         self.assertEqual(srv["name"], "io.github.Apartman36/skydesk")
         self.assertEqual(srv["title"], "SkyDesk")
-        self.assertEqual(srv["version"], "5.0.0")
+        self.assertEqual(srv["version"], "5.1.0")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
         self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/skydesk", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
@@ -559,7 +560,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
         self.assertEqual(pkg["identifier"], "skydesk")
-        self.assertEqual(pkg["version"], "5.0.0")
+        self.assertEqual(pkg["version"], "5.1.0")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 
@@ -1032,10 +1033,10 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIsNotNone(m_uni)
         self.assertIn("CheckHardwareKillSwitch();", m_uni.group(0))
 
-        # 7. CI binary cap updated to 125000 with /warn:4 /warnaserror /optimize preserved
+        # 7. CI binary cap updated to 165000 with /warn:4 /warnaserror /optimize preserved
         ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("/warn:4 /warnaserror /optimize", ci_src)
-        self.assertIn("125000", ci_src)
+        self.assertIn("165000", ci_src)
         self.assertIn("--profile\", \"realtime\"", ci_src)
 
         # 8. Docs use .gemini/config/mcp_config.json (never wrong antigravity-cli path)
@@ -1112,7 +1113,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         for tok in (
             'name = "skydesk"',
-            'version = "5.0.0"',
+            'version = "5.1.0"',
             'Homepage = "https://github.com/Apartman36/skydesk"',
             'Repository = "https://github.com/Apartman36/skydesk"',
             'skydesk = "win_ssh_gui.entry:run_cli"',
@@ -1137,6 +1138,116 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("docs/assets/skydesk-banner.png", readme)
         self.assertIn("docs/assets/chart-v5-vs-deskdive-windowsmcp.png", readme)
         self.assertIn("uvx --from skydesk skydesk-mcp", readme)
+
+    def test_v510_native_system_tray_gui_invariants(self):
+        tray_src = self.cs_files["TrayUi.cs"]
+        prog_src = self.cs_files["Program.cs"]
+        input_src = self.cs_files["InputSend.cs"]
+        win_src = self.cs_files["WindowManager.cs"]
+        ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        setup_src = (REPO_ROOT / "setup.py").read_text(encoding="utf-8")
+
+        # 1. Zero Defender risk triggers & zero bloat controls across all windows/*.cs
+        for forbidden in ("SetWindowsHookEx", "Process.Start", "DataGridView", "System.Windows.Automation", "[STAThread]"):
+            self.assertNotIn(forbidden, self.src, f"Forbidden token {forbidden!r} found in windows/*.cs")
+
+        # 2. Dedicated STA thread (never StaWorker) + headless guard + async Shell_TrayWnd wait
+        for tok in (
+            't.Name = "SkyDesk-TrayUI";',
+            "t.SetApartmentState(ApartmentState.STA);",
+            "CanHostTrayUi()",
+            "Program.SelfSid == 0",
+            "Environment.UserInteractive",
+            "Win32.GetProcessWindowStation()",
+            '"WinSta0"',
+            '"Shell_TrayWnd"',
+            '"GITHUB_ACTIONS"',
+            '"SKYDESK_NO_TRAY"',
+        ):
+            with self.subTest(tray_guard=tok):
+                self.assertIn(tok, tray_src)
+
+        # 3. GDI HICON leak guard: Clone() + finally DestroyIcon()
+        m_icon = re.search(r"private static Icon CreateOwnedIconFromBitmap\(Bitmap bmp\)\s*\{.*?\n        \}", tray_src, re.DOTALL)
+        self.assertIsNotNone(m_icon, "CreateOwnedIconFromBitmap missing")
+        icon_body = m_icon.group(0)
+        self.assertIn("Icon.FromHandle(hIcon)", icon_body)
+        self.assertIn("(Icon)tmp.Clone()", icon_body)
+        self.assertIn("finally", icon_body)
+        self.assertIn("Win32.DestroyIcon(hIcon)", icon_body)
+
+        # 4. 4 visual states, WDA_EXCLUDEFROMCAPTURE ON by default, DWM dark mode, Per-Monitor DPI
+        for tok in (
+            "STATE_IDLE = 0",
+            "STATE_ACTIVE = 1",
+            "STATE_PAUSED = 2",
+            "STATE_READONLY = 3",
+            "WDA_EXCLUDEFROMCAPTURE = 0x00000011u",
+            "if (!_allowCapture)",
+            "Win32.SetWindowDisplayAffinity(Handle, TrayUi.WDA_EXCLUDEFROMCAPTURE)",
+            "Win32.DwmSetWindowAttribute(Handle, 20, ref dark, 4)",
+            "Win32.DwmSetWindowAttribute(Handle, 19, ref dark, 4)",
+            "AutoScaleMode = AutoScaleMode.None;",
+            "WM_DPICHANGED = 0x02E0u",
+            "Win32.GetDpiForWindow(hwnd)",
+            "ApplyDpiLayout(",
+            "GraphicsUnit.Pixel",
+            "ActionFeedBox : ListBox",
+            "DrawMode.OwnerDrawFixed",
+        ):
+            with self.subTest(ui_tok=tok):
+                self.assertIn(tok, tray_src)
+
+        # 5. Ghost-free shutdown: WM_CANCELMODE + WM_TRAY_QUIT + WM_ENDSESSION + Visible=false before Dispose
+        for tok in (
+            "WM_CANCELMODE = 0x001Fu",
+            "WM_ENDSESSION = 0x0016u",
+            "WM_TRAY_QUIT = 0x8003u",
+            "WM_TRAY_SHOW = 0x8002u",
+            "_notifyIcon.Visible = false;",
+            "_notifyIcon.Dispose();",
+            "Application.ExitThread();",
+            "TrayUi.StopAndJoin(1500);",
+        ):
+            self.assertIn(tok, self.src, f"Missing shutdown guard {tok!r}")
+        vis_idx = tray_src.find("_notifyIcon.Visible = false;")
+        disp_idx = tray_src.find("_notifyIcon.Dispose();")
+        self.assertTrue(0 <= vis_idx < disp_idx, "_notifyIcon.Visible = false must precede _notifyIcon.Dispose()")
+
+        # 6. Lock-free 64-slot ActionLogRing with zero secrets
+        for tok in ("RING_SIZE = 64", "RING_MASK = 63", "SanitizeTag(", "Interlocked.Increment(ref _writeSeq)", "Interlocked.Exchange(ref _clearedSeq"):
+            self.assertIn(tok, tray_src)
+        self.assertNotIn('req["text"]', tray_src)
+        self.assertNotIn('req["token"]', tray_src)
+
+        # 7. Fail-closed _uiPaused & _uiReadOnly in Program.cs + InputSend.cs; zero TCP unpause/unlock
+        for tok in (
+            'args[i] == "--tray"',
+            'args[i] == "--no-tray"',
+            'args[i] == "--tray-allow-capture"',
+            "private static volatile bool _uiPaused = false;",
+            "private static volatile bool _uiReadOnly = false;",
+            'resp["paused"] = _uiPaused;',
+            'resp["read_only"] = _uiReadOnly;',
+            'resp["tray"] = TrayUi.IsEnabled;',
+            'Fail(resp, "read_only_mode"',
+            "IsReadOnlyBlockedAction(",
+            "OnHardwareKillSwitchTriggered()",
+            "TrayUi.NotifyExistingInstanceShow(_port)",
+        ):
+            self.assertIn(tok, prog_src, f"Missing {tok!r} in Program.cs")
+        self.assertNotIn('case "unpause":', prog_src)
+        self.assertNotIn('case "resume":', prog_src)
+        self.assertNotIn('case "unlock":', prog_src)
+        self.assertIn("if (Program.IsUiPaused)", input_src)
+        self.assertIn("Program.OnHardwareKillSwitchTriggered();", input_src)
+
+        # 8. P/Invokes present in WindowManager.cs + TrayUi.cs packaged in setup.py & ci.yml
+        for pinv in ("DestroyIcon(", "FindWindow(", "GetProcessWindowStation(", "DwmSetWindowAttribute(", "GetDpiForWindow(", "SetWindowDisplayAffinity(", "MonitorFromWindow("):
+            self.assertIn(pinv, win_src, f"Missing P/Invoke {pinv!r} in WindowManager.cs")
+        self.assertIn('"TrayUi.cs"', setup_src)
+        self.assertIn("win_ssh_gui/data/windows/TrayUi.cs", ci_src)
+        self.assertIn("165000", ci_src)
 
 
 if __name__ == "__main__":

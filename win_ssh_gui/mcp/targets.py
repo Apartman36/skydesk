@@ -26,6 +26,7 @@ ALLOWED_TARGET_KEYS = frozenset({
     "gui_port",
     "local",
     "auto_init",
+    "tray",
     "allow_v1_fallback",
     "local_dir",
     "token_file",
@@ -242,6 +243,8 @@ def _build_single_target_entry(
     else:
         allow_v1 = False
 
+    tray_val = _parse_target_bool(merged["tray"], f"target {name!r}.tray") if "tray" in merged else None
+
     host_raw = merged.get("host", "")
     user_raw = merged.get("user", "")
     if host_raw is None:
@@ -361,6 +364,7 @@ def _build_single_target_entry(
     cfg = cli.validate_config({
         "local": is_local,
         "auto_init": auto_init,
+        "tray": tray_val,
         "allow_v1_fallback": allow_v1,
         "local_dir": local_dir,
         "token_file": token_file,

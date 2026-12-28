@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v5.0.0 - Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v5.1.0 - Lightweight native Windows GUI automation (local or over SSH).
 
 Zero-dependency Python 3 client that speaks newline-delimited JSON to a 112.5 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
@@ -29,7 +29,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "5.0.0"
+VERSION = "5.1.0"
 SKYDESK_CONFIG_PATH = Path.home() / ".config" / "skydesk" / "config.json"
 LEGACY_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 DEFAULT_CONFIG_PATH = LEGACY_CONFIG_PATH
@@ -342,6 +342,20 @@ def load_config(args) -> dict:
     else:
         auto_init = _parse_bool(file_cfg.get("auto_init"), False)
 
+    cli_tray = getattr(args, "tray", None)
+    tray_env = _env("TRAY")
+    no_tray_env = _env("NO_TRAY")
+    if cli_tray is not None:
+        tray_pref = bool(cli_tray)
+    elif no_tray_env != "" and _parse_bool(no_tray_env):
+        tray_pref = False
+    elif tray_env != "":
+        tray_pref = _parse_bool(tray_env)
+    elif "tray" in file_cfg and file_cfg["tray"] is not None:
+        tray_pref = _parse_bool(file_cfg["tray"])
+    else:
+        tray_pref = None
+
     cli_allow_v1 = getattr(args, "allow_v1_fallback", None)
     v1_env = _env("ALLOW_V1_FALLBACK")
     legacy_env = _env("LEGACY_AUTH")
@@ -370,6 +384,7 @@ def load_config(args) -> dict:
     return validate_config({
         "local": is_local,
         "auto_init": auto_init,
+        "tray": tray_pref,
         "allow_v1_fallback": allow_v1_fallback,
         "local_dir": str(pick(getattr(args, "local_dir", ""), "LOCAL_DIR", "local_dir", default_local_dir())),
         "token_file": str(pick(getattr(args, "token_file", ""), "TOKEN_FILE", "token_file", "")),
@@ -392,6 +407,7 @@ def load_default_config(config_path: str = "", **overrides) -> dict:
         config=config_path,
         local=overrides.get("local", None),
         auto_init=overrides.get("auto_init", None),
+        tray=overrides.get("tray", None),
         allow_v1_fallback=overrides.get("allow_v1_fallback", None),
         local_dir=overrides.get("local_dir", ""),
         token_file=overrides.get("token_file", ""),
@@ -593,6 +609,26 @@ def _tcp_port_open(port: int, timeout: float = 0.25) -> bool:
         return False
 
 
+_CI_ENV_VARS = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_BUILDID", "JENKINS_URL", "GITLAB_CI")
+
+
+def _is_ci_env() -> bool:
+    for var in _CI_ENV_VARS:
+        raw = os.environ.get(var, "").strip().lower()
+        if raw and raw not in ("0", "false", "no", "off"):
+            return True
+    return False
+
+
+def _resolve_tray_enabled(cfg: dict) -> bool:
+    tray_pref = cfg.get("tray", None)
+    if tray_pref is not None:
+        return bool(tray_pref)
+    if cfg.get("local"):
+        return not _is_ci_env()
+    return False
+
+
 def start_local_listener(cfg: dict, wait_seconds: float = 3.5) -> None:
     if not _is_windows():
         raise RuntimeError(
@@ -604,8 +640,9 @@ def start_local_listener(cfg: dict, wait_seconds: float = 3.5) -> None:
         raise FileNotFoundError(f"Local listener executable not found: {exe}")
     tok = local_token_path(cfg)
     _ensure_path_no_reparse_points(tok)
+    tray_flag = "--tray" if _resolve_tray_enabled(cfg) else "--no-tray"
     subprocess.Popen(
-        [str(exe), "--port", str(cfg["gui_port"]), "--token-file", str(tok)],
+        [str(exe), "--port", str(cfg["gui_port"]), "--token-file", str(tok), tray_flag],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1647,9 +1684,10 @@ def _register_local_task(cfg: dict, exe_path: Path, tok_path: Path) -> tuple:
     tok_ps = str(tok_path).replace('"', "").replace("'", "''")
     task_ps = cfg["task_name"].replace("'", "''")
     port = int(cfg["gui_port"])
+    tray_flag = "--tray" if _resolve_tray_enabled(cfg) else "--no-tray"
     ps = f"""
 $ErrorActionPreference = 'Stop'
-$act = New-ScheduledTaskAction -Execute '{exe_ps}' -Argument '--port {port} --token-file "{tok_ps}"'
+$act = New-ScheduledTaskAction -Execute '{exe_ps}' -Argument '--port {port} --token-file "{tok_ps}" {tray_flag}'
 $trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $prn = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
@@ -1845,6 +1883,15 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
         creationflags=_win_creationflags(),
     )
 
+    # Best-effort graceful TCP shutdown before remote reinstall so tray icon exits cleanly
+    try:
+        send_request(cfg, {"action": "shutdown"}, retry_autostart=False, timeout=3)
+        time.sleep(0.25)
+    except Exception:
+        pass
+    _PERSISTENT_CLIENT.close()
+
+    tray_flag = "--tray" if _resolve_tray_enabled(cfg) else "--no-tray"
     ps_install = f"""
 $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:USERPROFILE '{rdir}'
@@ -1867,7 +1914,7 @@ for ($i = 0; $i -lt 5; $i++) {{
 }}
 {cs_cleanup_ps}
 Remove-Item $tok -Force -ErrorAction SilentlyContinue
-$act = New-ScheduledTaskAction -Execute $exe -Argument "--port {port} --token-file `"$tok`""
+$act = New-ScheduledTaskAction -Execute $exe -Argument "--port {port} --token-file `"$tok`" {tray_flag}"
 $trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $prn = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
@@ -1961,12 +2008,17 @@ def _quote_cli_arg(arg: str, is_local: bool) -> str:
     return shlex.quote(arg)
 
 
-def build_mcp_config_data(cfg: dict) -> dict:
+def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
     is_local = bool(cfg.get("local"))
+    prof = str(profile or "full").strip().lower()
+    if prof not in ("full", "core", "realtime"):
+        raise ValueError(f"Invalid profile: {profile!r} (expected 'full', 'core', or 'realtime')")
     uvx_args = ["--from", "skydesk", "skydesk-mcp"]
     extra_flags = []
     if is_local:
         extra_flags += ["--local", "--auto-init"]
+    if prof != "full":
+        extra_flags += ["--profile", prof]
     if int(cfg["gui_port"]) != 18799:
         extra_flags += ["--gui-port", str(cfg["gui_port"])]
     if is_local and cfg.get("local_dir") and cfg["local_dir"] != default_local_dir():
@@ -1996,6 +2048,7 @@ def build_mcp_config_data(cfg: dict) -> dict:
         "ok": True,
         "action": "mcp-config",
         "mode": "local" if is_local else "ssh",
+        "profile": prof,
         "clients": {
             "antigravity": {
                 "config_path": "%USERPROFILE%\\.gemini\\config\\mcp_config.json" if is_local else "~/.gemini/config/mcp_config.json",
@@ -2003,6 +2056,14 @@ def build_mcp_config_data(cfg: dict) -> dict:
             },
             "cursor": {
                 "config_path": "%USERPROFILE%\\.cursor\\mcp.json" if is_local else "~/.cursor/mcp.json",
+                "config": json_block,
+            },
+            "windsurf": {
+                "config_path": "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json" if is_local else "~/.codeium/windsurf/mcp_config.json",
+                "config": json_block,
+            },
+            "claude_desktop": {
+                "config_path": "%APPDATA%\\Claude\\claude_desktop_config.json" if is_local else "~/Library/Application Support/Claude/claude_desktop_config.json",
                 "config": json_block,
             },
             "claude": {
@@ -2019,12 +2080,14 @@ def build_mcp_config_data(cfg: dict) -> dict:
     }
 
 
-def cmd_mcp_config(cfg: dict, client: str) -> int:
-    data = build_mcp_config_data(cfg)
+def cmd_mcp_config(cfg: dict, client: str, profile: str = "full") -> int:
+    data = build_mcp_config_data(cfg, profile=profile)
     if client == "json":
         print(json.dumps(data, ensure_ascii=False, indent=2))
-    elif client in ("antigravity", "cursor"):
+    elif client in ("antigravity", "cursor", "windsurf"):
         print(json.dumps(data["clients"][client]["config"], ensure_ascii=False, indent=2))
+    elif client in ("claude-desktop", "claude_desktop"):
+        print(json.dumps(data["clients"]["claude_desktop"]["config"], ensure_ascii=False, indent=2))
     elif client == "claude":
         print(data["clients"]["claude"]["cli_command"])
     elif client == "codex":
@@ -2417,6 +2480,8 @@ def _build_shared_conn_parser() -> argparse.ArgumentParser:
     shared.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding WIN_SSH_GUI_LOCAL=1 or config")
     shared.add_argument("--auto-init", dest="auto_init", action="store_true", default=argparse.SUPPRESS, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call")
     shared.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding WIN_SSH_GUI_AUTO_INIT=1 or config")
+    shared.add_argument("--tray", dest="tray", action="store_true", default=argparse.SUPPRESS, help="Enable native Windows System Tray UI when launching listener")
+    shared.add_argument("--no-tray", dest="tray", action="store_false", default=argparse.SUPPRESS, help="Disable Windows System Tray UI (headless mode)")
     shared.add_argument("--config", default=argparse.SUPPRESS, help="Path to JSON config")
     shared.add_argument("--gui-port", type=int, default=argparse.SUPPRESS, help="Loopback listener port (default 18799)")
     shared.add_argument("--local-dir", default=argparse.SUPPRESS, help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
@@ -2441,6 +2506,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding SKYDESK_LOCAL / WIN_SSH_GUI_LOCAL=1 or config")
     parser.add_argument("--auto-init", dest="auto_init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call (or set SKYDESK_AUTO_INIT=1 / WIN_SSH_GUI_AUTO_INIT=1)")
     parser.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding SKYDESK_AUTO_INIT / WIN_SSH_GUI_AUTO_INIT=1 or config")
+    parser.add_argument("--tray", dest="tray", action="store_true", default=None, help="Enable native Windows System Tray UI when launching listener (or set SKYDESK_TRAY=1)")
+    parser.add_argument("--no-tray", dest="tray", action="store_false", default=argparse.SUPPRESS, help="Disable Windows System Tray UI (headless mode; or set SKYDESK_TRAY=0)")
     parser.add_argument("--local-dir", default="", help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
     parser.add_argument("--token-file", default="", help="Explicit local token file path in --local mode")
     parser.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (or set SKYDESK_ALLOW_V1_FALLBACK=1 / WIN_SSH_GUI_ALLOW_V1_FALLBACK=1)")
@@ -2467,7 +2534,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", parents=[shared], help="Diagnose local or SSH setup, csc.exe, token, and listener health")
 
     p_mcfg = sub.add_parser("mcp-config", parents=[shared], help="Print copy-paste MCP config snippet (read-only)")
-    p_mcfg.add_argument("--client", choices=["antigravity", "claude", "codex", "cursor", "json"], default="json")
+    p_mcfg.add_argument("--client", choices=["antigravity", "claude", "claude-desktop", "codex", "cursor", "windsurf", "json"], default="json")
+    p_mcfg.add_argument("--profile", choices=["full", "core", "realtime"], default="full", help="MCP tool profile to include in snippet")
 
     sub.add_parser("ping", parents=[shared], help="Check listener version, PID, and RAM usage")
     sub.add_parser("status", parents=[shared], help="Check lock status, screen info, monitors, and top windows")
@@ -2631,7 +2699,7 @@ def main(argv=None) -> int:
         return cmd_doctor(cfg)
 
     if args.cmd == "mcp-config":
-        return cmd_mcp_config(cfg, args.client)
+        return cmd_mcp_config(cfg, args.client, profile=getattr(args, "profile", "full"))
 
     shot_dest = ""
     fmt = "png" if getattr(args, "png", False) else "jpeg"

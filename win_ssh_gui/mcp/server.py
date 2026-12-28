@@ -92,6 +92,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding SKYDESK_LOCAL / WIN_SSH_GUI_LOCAL=1 or config")
     p.add_argument("--auto-init", dest="auto_init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call")
     p.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding SKYDESK_AUTO_INIT / WIN_SSH_GUI_AUTO_INIT=1 or config")
+    p.add_argument("--tray", dest="tray", action="store_true", default=None, help="Enable native Windows System Tray UI when launching listener (or SKYDESK_TRAY=1)")
+    p.add_argument("--no-tray", dest="tray", action="store_false", default=argparse.SUPPRESS, help="Disable Windows System Tray UI (headless mode; or SKYDESK_TRAY=0)")
     p.add_argument("--profile", choices=("full", "core", "realtime"), default=None, help="Tool profile: 'full' (14 tools, default), 'core' (7 tools), or 'realtime' (6 tools, wait_ms=0, sticky ROI)")
     p.add_argument("--region", default=None, help="Default sticky ROI capture rect 'x,y,width,height' (or SKYDESK_REGION / WIN_SSH_GUI_REGION)")
     p.add_argument("--if-changed-from", default=None, help="Default frame-diff gating: 'auto' (skip unchanged frames) or 16-hex hash (or SKYDESK_IF_CHANGED_FROM / WIN_SSH_GUI_IF_CHANGED_FROM)")
@@ -121,6 +123,7 @@ def main(argv=None) -> None:
             local=args.local,
             allow_v1_fallback=args.allow_v1_fallback,
             auto_init=args.auto_init,
+            tray=args.tray,
             profile=args.profile,
             recipes=args.recipes,
             recipes_dir=args.recipes_dir,

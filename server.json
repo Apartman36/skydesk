@@ -3,7 +3,7 @@
   "name": "io.github.Apartman36/skydesk",
   "title": "SkyDesk",
   "description": "112.5 KB C# Windows GUI bridge (local + SSH fleet), 0 pip deps, CUIAutomation8 & realtime MCP",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "repository": {
     "url": "https://github.com/Apartman36/skydesk",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "skydesk",
-      "version": "5.0.0",
+      "version": "5.1.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

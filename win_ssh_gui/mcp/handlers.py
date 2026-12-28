@@ -126,6 +126,7 @@ _RUNTIME_OPTS = {
     "local": None,
     "allow_v1_fallback": None,
     "auto_init": None,
+    "tray": None,
     "profile": None,
     "recipes": None,
     "recipes_dir": "",
@@ -148,6 +149,8 @@ _CONFIG_ENV_SUFFIXES = (
     "ALLOW_V1_FALLBACK",
     "LEGACY_AUTH",
     "AUTO_INIT",
+    "TRAY",
+    "NO_TRAY",
     "LOCAL_DIR",
     "TOKEN_FILE",
     "HOST",
@@ -177,6 +180,7 @@ _AUTO_INIT_NEVER_CODES = frozenset({
     "wrong_target",
     "invalid_argument",
     "user_interrupted",
+    "read_only_mode",
     "tool_disabled",
     "target_elevated",
     "target_hung",
@@ -231,6 +235,7 @@ def configure_runtime(
     local=None,
     allow_v1_fallback=None,
     auto_init=None,
+    tray=None,
     profile=None,
     config: str = "",
     gui_port=None,
@@ -249,6 +254,7 @@ def configure_runtime(
     _RUNTIME_OPTS["local"] = bool(local) if local is not None else None
     _RUNTIME_OPTS["allow_v1_fallback"] = bool(allow_v1_fallback) if allow_v1_fallback is not None else None
     _RUNTIME_OPTS["auto_init"] = bool(auto_init) if auto_init is not None else None
+    _RUNTIME_OPTS["tray"] = bool(tray) if tray is not None else None
     if profile is not None:
         prof = str(profile).strip().lower()
         if prof not in ("full", "core", "realtime"):
@@ -607,6 +613,7 @@ def _get_cached_config(cli) -> dict:
         _RUNTIME_OPTS.get("local"),
         _RUNTIME_OPTS.get("allow_v1_fallback"),
         _RUNTIME_OPTS.get("auto_init"),
+        _RUNTIME_OPTS.get("tray"),
         _RUNTIME_OPTS.get("gui_port"),
         _RUNTIME_OPTS.get("local_dir") or "",
         _RUNTIME_OPTS.get("token_file") or "",
@@ -621,6 +628,7 @@ def _get_cached_config(cli) -> dict:
         local=_RUNTIME_OPTS.get("local"),
         allow_v1_fallback=_RUNTIME_OPTS.get("allow_v1_fallback"),
         auto_init=_RUNTIME_OPTS.get("auto_init"),
+        tray=_RUNTIME_OPTS.get("tray"),
         gui_port=_RUNTIME_OPTS.get("gui_port"),
         local_dir=_RUNTIME_OPTS.get("local_dir") or "",
         token_file=_RUNTIME_OPTS.get("token_file") or "",

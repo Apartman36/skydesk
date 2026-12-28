@@ -1,7 +1,7 @@
 """MCP tool schemas, profiles, annotations, and error hints for win-ssh-gui."""
 from __future__ import annotations
 
-VERSION = "5.0.0"
+VERSION = "5.1.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 SERVER_INSTRUCTIONS = (
@@ -24,7 +24,8 @@ ERROR_HINTS = {
     "locked": ("Desktop is locked or on UAC secure desktop; stop and ask the user to unlock.", False),
     "target_elevated": ("Target window runs elevated (Admin/UIPI); stop and ask the user to interact with it.", False),
     "input_blocked": ("Input was blocked by Windows UIPI/UAC or secure desktop; stop and ask the user.", False),
-    "user_interrupted": ("User moved mouse or pressed Ctrl+Alt+Pause; stopped fail-closed. Ask user before retrying.", False),
+    "user_interrupted": ("User moved mouse, pressed Ctrl+Alt+Pause, or paused from SkyDesk tray; stopped fail-closed. Ask user before retrying.", False),
+    "read_only_mode": ("SkyDesk bridge is in Read-Only mode from the tray; mutating actions are blocked. Ask user to disable Read-Only mode.", False),
     "target_hung": ("Target window is not responding; wait briefly, take a shot, or switch windows.", True),
     "stale_layout": ("Monitors or DPI changed; call win_gui_shot or win_gui_status to refresh layout_hash.", True),
     "stale_element": ("Annotated snapshot expired or foreground window changed; call win_gui_shot(annotate=true) again.", True),
@@ -221,6 +222,9 @@ OUTPUT_SCHEMA_PING = {
         "pid": {"type": "integer", "description": "Proc PID."},
         "ram_mb": {"type": "number", "description": "RAM MB."},
         "locked": {"type": "boolean", "description": "Locked."},
+        "paused": {"type": "boolean", "description": "Paused."},
+        "read_only": {"type": "boolean", "description": "Read-only."},
+        "tray": {"type": "boolean", "description": "Tray UI."},
         "layout_hash": {"type": "string", "description": "Layout."},
     },
 }
@@ -231,6 +235,9 @@ OUTPUT_SCHEMA_STATUS = {
     "properties": {
         "ok": {"type": "boolean", "description": "OK flag."},
         "locked": {"type": "boolean", "description": "Locked."},
+        "paused": {"type": "boolean", "description": "Paused."},
+        "read_only": {"type": "boolean", "description": "Read-only."},
+        "tray": {"type": "boolean", "description": "Tray UI."},
         "layout_hash": {"type": "string", "description": "Layout."},
         "screen": {"type": "object", "description": "Screen."},
         "monitors": {"type": "array", "items": {"type": "object"}, "description": "Monitors."},

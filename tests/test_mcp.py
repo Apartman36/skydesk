@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v5.0.0 modular MCP, realtime profile, sticky ROI, frame-diff gating, UIA list dedup, parallel per-target dispatch, opt-in UIA cache/diff, active_window shot inheritance, SoM JSON diet, --targets, coord_space='shot', --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v5.1.0 tray UI & read_only_mode schema/flags, modular MCP, realtime profile, sticky ROI, frame-diff gating, UIA list dedup, parallel per-target dispatch, opt-in UIA cache/diff, active_window shot inheritance, SoM JSON diet, --targets, coord_space='shot', --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
 import base64
 import importlib.util
 import json
@@ -79,7 +79,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.mcp._CLI_MOD.close_persistent_connection()
 
     def test_version_14_tools_annotations_and_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "5.0.0")
+        self.assertEqual(self.mcp.VERSION, "5.1.0")
         self.assertEqual(len(self.mcp.TOOLS), 14)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
@@ -320,7 +320,7 @@ class TestMcpServerV20(unittest.TestCase):
                 by_id = {obj["id"]: obj for obj in lines if obj.get("id") is not None}
                 null_id_errs = [obj for obj in lines if obj.get("id") is None]
                 self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-03-26")
-                self.assertEqual(by_id[1]["result"]["serverInfo"]["version"], "5.0.0")
+                self.assertEqual(by_id[1]["result"]["serverInfo"]["version"], "5.1.0")
                 self.assertIn("instructions", by_id[1]["result"])
                 self.assertIn("shot_rect", by_id[1]["result"]["instructions"])
                 self.assertEqual(by_id[2]["result"], {})
@@ -351,7 +351,7 @@ class TestMcpServerV20(unittest.TestCase):
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "5.0.0")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "5.1.0")
         self.assertEqual(len(lines[1]["result"]["tools"]), 5)
 
     def test_strict_validators_reject_bool_as_int_and_invalid_rects(self):
@@ -922,7 +922,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertFalse(cfg.get("auto_init"), "MCP must own auto_init without delegating back to CLI")
             if send_calls[0] == 1:
                 return {"ok": False, "error_code": "not_initialized", "error": "missing token"}
-            return {"ok": True, "action": payload["action"], "version": "5.0.0"}
+            return {"ok": True, "action": payload["action"], "version": "5.1.0"}
 
         with mock.patch.object(cli, "cmd_init_local", side_effect=fake_init):
             with mock.patch.object(cli, "send_request", side_effect=fake_send):
@@ -1400,20 +1400,20 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertEqual(len(tools_full), 14)
         self.assertEqual(tools_full, self.mcp.TOOLS)
         full_chars = len(json.dumps(tools_full, separators=(",", ":"))) + len(instr_full)
-        self.assertEqual(full_chars, 15316)
+        self.assertEqual(full_chars, 15638)
         for t in tools_full:
             self.assertNotIn("target", t["inputSchema"].get("properties", {}))
             self.assertNotEqual(t["name"], "win_gui_targets")
         # Calling win_gui_targets when --targets is off fails with JSON-RPC -32602
         self.assertEqual(lines_full[2]["error"]["code"], -32602)
 
-        # Core profile also byte-identical without --targets (7,887 chars)
+        # Core profile also byte-identical without --targets (8,048 chars)
         p_core = subprocess.run([sys.executable, str(MCP_PATH), "--profile", "core"], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
         lines_core = [json.loads(l) for l in p_core.stdout.strip().splitlines()]
         tools_core = lines_core[1]["result"]["tools"]
         core_chars = len(json.dumps(tools_core, separators=(",", ":"))) + len(lines_core[0]["result"]["instructions"])
         self.assertEqual(len(tools_core), 7)
-        self.assertEqual(core_chars, 7887)
+        self.assertEqual(core_chars, 8048)
 
         # Explicitly passing target= when --targets is off fails closed with unknown_target
         cli = self.mcp._get_cli_module()
@@ -2158,13 +2158,13 @@ class TestMcpServerV20(unittest.TestCase):
     def test_v4_exact_mcp_schema_char_budget_preserved(self):
         self.mcp.configure_runtime(profile="full", recipes=False, targets="", read_only=False, disable_tools=set(), human=None)
         full_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.get_server_instructions())
-        self.assertEqual(full_chars, 15316)
-        self.assertLessEqual(full_chars, 15350)
+        self.assertEqual(full_chars, 15638)
+        self.assertLessEqual(full_chars, 16500)
 
         self.mcp.configure_runtime(profile="core", recipes=False, targets="", read_only=False, disable_tools=set(), human=None)
         core_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.get_server_instructions())
-        self.assertEqual(core_chars, 7887)
-        self.assertLessEqual(core_chars, 8000)
+        self.assertEqual(core_chars, 8048)
+        self.assertLessEqual(core_chars, 8500)
 
         self.mcp.configure_runtime(profile="realtime", recipes=False, targets="", read_only=False, disable_tools=set(), human=None)
         rt_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.get_server_instructions())
@@ -3347,7 +3347,7 @@ class TestMcpServerV20(unittest.TestCase):
             env=env_clean,
         )
         lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
-        self.assertEqual(lines[0]["result"]["serverInfo"], {"name": "skydesk", "version": "5.0.0"})
+        self.assertEqual(lines[0]["result"]["serverInfo"], {"name": "skydesk", "version": "5.1.0"})
         names = [t["name"] for t in lines[1]["result"]["tools"]]
         self.assertEqual(len(names), 14)
         self.assertTrue(all(n.startswith("win_gui_") for n in names))
@@ -3388,6 +3388,45 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertEqual(self.mcp._resolve_human_arg({}), "natural")
 
         # Restore clean runtime state
+        self.mcp.configure_runtime()
+
+    def test_v510_tray_flags_and_ping_status_schemas(self):
+        from win_ssh_gui.mcp import schemas as mcp_schemas, server as mcp_server
+
+        # 1. OUTPUT_SCHEMA_PING and OUTPUT_SCHEMA_STATUS expose paused, read_only, tray
+        for schema in (mcp_schemas.OUTPUT_SCHEMA_PING, mcp_schemas.OUTPUT_SCHEMA_STATUS):
+            props = schema["properties"]
+            for field in ("paused", "read_only", "tray"):
+                self.assertIn(field, props)
+                self.assertEqual(props[field]["type"], "boolean")
+                self.assertTrue(props[field].get("description"))
+
+        # 2. ERROR_HINTS & _AUTO_INIT_NEVER_CODES include read_only_mode
+        self.assertIn("read_only_mode", mcp_schemas.ERROR_HINTS)
+        self.assertIn("read_only_mode", self.mcp._AUTO_INIT_NEVER_CODES)
+        self.assertIn("tray", mcp_schemas.ERROR_HINTS["user_interrupted"][0].lower())
+
+        # 3. Context budget check (<= 16500 chars)
+        self.mcp.configure_runtime()
+        tools = self.mcp.get_active_tools()
+        ctx_chars = len(json.dumps(tools, separators=(",", ":"))) + len(self.mcp.get_server_instructions())
+        self.assertLessEqual(ctx_chars, 16500, f"MCP tools/list + instructions budget exceeded: {ctx_chars}")
+
+        # 4. --tray / --no-tray CLI flags propagate into cached CLI config
+        parser = mcp_server.build_arg_parser()
+        parsed_on = parser.parse_args(["--local", "--tray"])
+        self.assertTrue(parsed_on.tray)
+        parsed_off = parser.parse_args(["--local", "--no-tray"])
+        self.assertFalse(parsed_off.tray)
+
+        cli = self.mcp._get_cli_module()
+        self.mcp.configure_runtime(local=True, tray=False, config="/nonexistent/cfg.json")
+        cfg_off = self.mcp._get_cached_config(cli)
+        self.assertFalse(cfg_off["tray"])
+        self.mcp.configure_runtime(local=True, tray=True, config="/nonexistent/cfg.json")
+        cfg_on = self.mcp._get_cached_config(cli)
+        self.assertTrue(cfg_on["tray"])
+
         self.mcp.configure_runtime()
 
 

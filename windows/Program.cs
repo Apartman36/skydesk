@@ -15,7 +15,7 @@ namespace WinSshGui
 {
     internal static partial class Program
     {
-        private const string VERSION = "5.0.0";
+        private const string VERSION = "5.1.0";
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_BATCH_WAIT_STEP_MS = 15000;
         private const int MAX_BATCH_WAIT_TOTAL_MS = 60000;
@@ -25,6 +25,9 @@ namespace WinSshGui
         private static int _port = 18799;
         private static string _tokP;
         private static volatile bool _running = true;
+        private static volatile bool _uiPaused = false;
+        private static volatile bool _pausedByHwKill = false;
+        private static volatile bool _uiReadOnly = false;
         private static volatile TcpListener _listener;
         private static int _actCli = 0;
         private static readonly SemaphoreSlim _cSlots = new SemaphoreSlim(MAX_CONCURRENT_CLIENTS, MAX_CONCURRENT_CLIENTS);
@@ -34,6 +37,48 @@ namespace WinSshGui
         private static readonly string[] BatchCopyKeys = new string[] { "image", "frame_hash", "unchanged", "blank_frame", "uniform_frame", "diff_bbox", "diff_changed_ratio", "redacted_passwords", "redact_incomplete", "annotated", "annotation_id", "captured_window", "pattern_used", "pattern_fallback", "timed_out", "match", "warning" };
         private static readonly int CurPid;
         private static readonly int CurSid;
+
+        internal static string AppVersion { get { return VERSION; } }
+        internal static int Port { get { return _port; } }
+        internal static int SelfPid { get { return CurPid; } }
+        internal static int SelfSid { get { return CurSid; } }
+        internal static int ActiveClientCount { get { return Interlocked.CompareExchange(ref _actCli, 0, 0); } }
+        internal static bool IsUiPaused { get { return _uiPaused; } }
+        internal static bool IsPausedByHwKill { get { return _pausedByHwKill; } }
+        internal static bool IsUiReadOnly { get { return _uiReadOnly; } }
+        internal static bool IsDesktopLockedSafe() { return IsLocked(); }
+
+        internal static void SetUiPaused(bool paused, bool byHwKill)
+        {
+            _uiPaused = paused;
+            _pausedByHwKill = paused && byHwKill;
+            TrayUi.RecordAction(paused ? (byHwKill ? "hw_kill_pause" : "tray_pause") : "tray_resume", 0, true, null);
+            TrayUi.NotifyStateChanged();
+        }
+
+        internal static void SetUiReadOnly(bool readOnly)
+        {
+            _uiReadOnly = readOnly;
+            TrayUi.RecordAction(readOnly ? "tray_readonly_on" : "tray_readonly_off", 0, true, null);
+            TrayUi.NotifyStateChanged();
+        }
+
+        internal static void OnHardwareKillSwitchTriggered()
+        {
+            if (TrayUi.IsEnabled && !_uiPaused)
+            {
+                _uiPaused = true;
+                _pausedByHwKill = true;
+                TrayUi.RecordAction("hw_kill_pause", 0, true, null);
+                TrayUi.NotifyStateChanged();
+            }
+        }
+
+        internal static void RequestShutdownFromUi()
+        {
+            _running = false;
+            StopListenerSafe();
+        }
 
         static Program()
         {
@@ -88,6 +133,8 @@ namespace WinSshGui
             string sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
             _tokP = Path.Combine(sshDir, "win-ssh-gui.token");
 
+            bool? trayArg = null;
+            bool trayAllowCapture = false;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--port" && i + 1 < args.Length)
@@ -107,12 +154,29 @@ namespace WinSshGui
                 {
                     _allowV1 = false;
                 }
+                else if (args[i] == "--tray")
+                {
+                    trayArg = true;
+                }
+                else if (args[i] == "--no-tray")
+                {
+                    trayArg = false;
+                }
+                else if (args[i] == "--tray-allow-capture")
+                {
+                    trayAllowCapture = true;
+                }
             }
+            bool trayRequested = trayArg.HasValue ? trayArg.Value : (args.Length == 0);
 
             bool createdNew;
             using (Mutex mutex = new Mutex(true, "Local\\WinSshGui-Listener-" + _port, out createdNew))
             {
-                if (!createdNew) return;
+                if (!createdNew)
+                {
+                    if (trayRequested) TrayUi.NotifyExistingInstanceShow(_port);
+                    return;
+                }
 
                 // Bind listening socket FIRST so port conflicts never touch or overwrite the token file
                 TcpListener listener = new TcpListener(IPAddress.Loopback, _port);
@@ -144,6 +208,8 @@ namespace WinSshGui
                     StopListenerSafe();
                     throw;
                 }
+
+                if (trayRequested) TrayUi.Start(_port, trayAllowCapture);
 
                 while (_running)
                 {
@@ -189,6 +255,7 @@ namespace WinSshGui
                     Thread.Sleep(25);
                     shutdownWaitMs += 25;
                 }
+                TrayUi.StopAndJoin(1500);
                 StaWorker.Stop();
                 lock (_captureLock)
                 {
@@ -334,6 +401,32 @@ namespace WinSshGui
             return IsTargetGuardedAction(action) || action == "focus" || action == "batch" || action == "clipboard";
         }
 
+        private static bool IsReadOnlyBlockedAction(string action, Dictionary<string, object> req)
+        {
+            if (!IsMutatingAction(action)) return false;
+            if (action == "clipboard")
+            {
+                string m = req.ContainsKey("mode") ? GetStr(req, "mode", "").Trim().ToLowerInvariant() : (req.ContainsKey("text") ? "set" : "get");
+                if (m == "get") return false;
+            }
+            if (action == "batch")
+            {
+                var stepsObj = req.ContainsKey("steps") ? req["steps"] as System.Collections.ArrayList : null;
+                if (stepsObj != null && stepsObj.Count > 0)
+                {
+                    for (int i = 0; i < stepsObj.Count; i++)
+                    {
+                        var st = stepsObj[i] as Dictionary<string, object>;
+                        if (st == null) return true;
+                        string sa = GetStr(st, "action", "").Trim().ToLowerInvariant();
+                        if (IsReadOnlyBlockedAction(sa, st)) return true;
+                    }
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static bool IsTargetGuardedAction(string action)
         {
             return action == "click" || action == "click_uia" || action == "drag" ||
@@ -434,6 +527,9 @@ namespace WinSshGui
                 resp["version"] = VERSION; resp["port"] = _port; resp["pid"] = CurPid;
                 resp["ram_mb"] = Win32.GetSelfRamMb();
                 resp["auth_v2_required"] = !_allowV1;
+                resp["paused"] = _uiPaused;
+                resp["read_only"] = _uiReadOnly;
+                resp["tray"] = TrayUi.IsEnabled;
                 AttachSession(resp, sessionId, isActiveConsole);
                 resp["active_hwnd"] = fg.ToInt64();
                 resp["active_window"] = Win32.GetWindowTitle(fg);
@@ -451,6 +547,25 @@ namespace WinSshGui
             {
                 Fail(resp, "locked", "Locked");
                 AttachSession(resp, sessionId, isActiveConsole); resp["exec_ms"] = sw.ElapsedMilliseconds;
+                if (batchDepth == 0) TrayUi.RecordAction(action, sw.ElapsedMilliseconds, false, "locked");
+                return resp;
+            }
+
+            if (isMutating && _uiPaused)
+            {
+                Fail(resp, "user_interrupted", _pausedByHwKill ? "Paused (Ctrl+Alt+Pause)" : "Paused from SkyDesk tray");
+                resp["paused"] = true; resp["delta_px"] = 0; resp["threshold_px"] = 0;
+                AttachSession(resp, sessionId, isActiveConsole); resp["exec_ms"] = sw.ElapsedMilliseconds;
+                if (batchDepth == 0) TrayUi.RecordAction(action, sw.ElapsedMilliseconds, false, "user_interrupted");
+                return resp;
+            }
+
+            if (_uiReadOnly && IsReadOnlyBlockedAction(action, req))
+            {
+                Fail(resp, "read_only_mode", "Read-only mode active in SkyDesk tray");
+                resp["read_only"] = true;
+                AttachSession(resp, sessionId, isActiveConsole); resp["exec_ms"] = sw.ElapsedMilliseconds;
+                if (batchDepth == 0) TrayUi.RecordAction(action, sw.ElapsedMilliseconds, false, "read_only_mode");
                 return resp;
             }
 
@@ -458,7 +573,11 @@ namespace WinSshGui
 
             if (isMutating && !(action == "click_uia" && batchDepth == 0))
             {
-                if (!CheckMutatingGuardrails(req, resp, sessionId, isActiveConsole, sw)) return resp;
+                if (!CheckMutatingGuardrails(req, resp, sessionId, isActiveConsole, sw))
+                {
+                    if (batchDepth == 0) TrayUi.RecordAction(action, sw.ElapsedMilliseconds, false, GetStr(resp, "error_code", ""));
+                    return resp;
+                }
             }
 
             string expectedLayout = GetStr(req, "expected_layout_hash", "").Trim();
@@ -467,13 +586,20 @@ namespace WinSshGui
             IntPtr savedUserFg = preserveFocus ? Win32.GetForegroundWindow() : IntPtr.Zero;
             if (batchDepth == 0) Win32.HasExpCur = false;
 
+            bool trayTracked = (batchDepth == 0);
+            if (trayTracked) TrayUi.BeginAction(action);
+
             try
             {
                 if (isMutating) Win32.CheckHardwareKillSwitch();
                 switch (action)
                 {
                     case "status":
-                        resp["version"] = VERSION; AttachSession(resp, sessionId, isActiveConsole); resp["layout_hash"] = ComputeLayoutHash();
+                        resp["version"] = VERSION;
+                        resp["paused"] = _uiPaused;
+                        resp["read_only"] = _uiReadOnly;
+                        resp["tray"] = TrayUi.IsEnabled;
+                        AttachSession(resp, sessionId, isActiveConsole); resp["layout_hash"] = ComputeLayoutHash();
                         Dictionary<string, object> statusScreen = GetScreenInfo();
                         resp["screen"] = statusScreen;
                         resp["active_window_on_current_desktop"] = statusScreen["active_window_on_current_desktop"];
@@ -1127,6 +1253,11 @@ namespace WinSshGui
                     catch (Exception) { resp["focus_restored"] = false; }
                 }
                 if (batchDepth == 0) Win32.HasExpCur = false;
+                if (trayTracked)
+                {
+                    bool okFlag = resp.ContainsKey("ok") && resp["ok"] is bool && (bool)resp["ok"];
+                    TrayUi.EndAction(action, sw.ElapsedMilliseconds, okFlag, okFlag ? null : GetStr(resp, "error_code", ""));
+                }
             }
 
             resp["exec_ms"] = sw.ElapsedMilliseconds;

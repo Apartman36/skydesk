@@ -12,6 +12,7 @@ REQUIRED_CS_FILES = (
     "HumanInput.cs",
     "InputSend.cs",
     "UiaTree.cs",
+    "TrayUi.cs",
 )
 
 

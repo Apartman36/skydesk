@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v5.0.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, UIA patterns, stable_frames, batch pace & zero-WPF modular build)."""
+"""Unit tests for cli/win-ssh-gui (v5.1.0 native tray UI, keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, UIA patterns, stable_frames, batch pace & zero-WPF modular build)."""
 import base64
 import hashlib
 import hmac
@@ -137,7 +137,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "5.0.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "5.1.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -174,7 +174,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "5.0.0",
+                        "version": "5.1.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -207,14 +207,14 @@ class TestCliV20(unittest.TestCase):
         self.cli.close_persistent_connection()
 
     def test_version_is_3_1_0(self):
-        self.assertEqual(self.cli.VERSION, "5.0.0")
+        self.assertEqual(self.cli.VERSION, "5.1.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("5.0.0", p.stdout)
+        self.assertIn("5.1.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -508,7 +508,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "5.0.0"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "5.1.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
@@ -601,9 +601,10 @@ class TestCliV20(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(scp_cmds[0][-1], "user@127.0.0.1:.ssh/sub/win-ssh-gui-src/")
             cs_uploaded = [Path(arg).name for arg in scp_cmds[0] if isinstance(arg, str) and arg.endswith(".cs")]
-            self.assertEqual(len(cs_uploaded), 7)
+            self.assertEqual(len(cs_uploaded), 8)
             self.assertIn("Program.cs", cs_uploaded)
             self.assertIn("HumanInput.cs", cs_uploaded)
+            self.assertIn("TrayUi.cs", cs_uploaded)
 
     def test_dynamic_timeouts_and_empty_click_uia_query_rejected(self):
         # estimate_batch_timeout clamps wait_ms to 15000 and includes uia/click_uia timeout_ms
@@ -1960,6 +1961,70 @@ class TestCliV20(unittest.TestCase):
                 cfg_sky = self.cli.load_default_config("")
                 self.assertEqual(cfg_sky["host"], "sky@box")
                 self.assertEqual(cfg_sky["gui_port"], 18822)
+
+    def test_v510_tray_flags_env_ci_autodisable_and_mcp_config_profiles(self):
+        clean_env = {k: "" for k in os.environ if k.startswith(("SKYDESK_", "WIN_SSH_GUI_")) or k in self.cli._CI_ENV_VARS}
+
+        # 1. Auto mode: local non-CI -> True; local CI -> False; SSH default -> False
+        with mock.patch.dict(os.environ, clean_env, clear=False):
+            cfg_local = self.cli.load_default_config("/nonexistent/cfg.json", local=True)
+            self.assertIsNone(cfg_local["tray"])
+            self.assertTrue(self.cli._resolve_tray_enabled(cfg_local))
+
+            cfg_ssh = self.cli.load_default_config("/nonexistent/cfg.json", local=False)
+            self.assertIsNone(cfg_ssh["tray"])
+            self.assertFalse(self.cli._resolve_tray_enabled(cfg_ssh))
+
+        with mock.patch.dict(os.environ, {**clean_env, "GITHUB_ACTIONS": "true"}, clear=False):
+            cfg_ci = self.cli.load_default_config("/nonexistent/cfg.json", local=True)
+            self.assertFalse(self.cli._resolve_tray_enabled(cfg_ci))
+            # Explicit --tray overrides auto CI detection
+            cfg_ci_force = self.cli.load_default_config("/nonexistent/cfg.json", local=True, tray=True)
+            self.assertTrue(self.cli._resolve_tray_enabled(cfg_ci_force))
+
+        # 2. CLI flags --tray / --no-tray and SKYDESK_TRAY env
+        parser = self.cli.build_parser()
+        with mock.patch.dict(os.environ, {**clean_env, "SKYDESK_TRAY": "1"}, clear=False):
+            args_env = parser.parse_args(["ping"])
+            self.assertTrue(self.cli.load_config(args_env)["tray"])
+            args_no = parser.parse_args(["--no-tray", "ping"])
+            self.assertFalse(self.cli.load_config(args_no)["tray"])
+            args_sub = parser.parse_args(["init", "--local", "--no-tray"])
+            self.assertFalse(self.cli.load_config(args_sub)["tray"])
+
+        with mock.patch.dict(os.environ, {**clean_env, "SKYDESK_NO_TRAY": "1"}, clear=False):
+            args_nt = parser.parse_args(["--local", "ping"])
+            self.assertFalse(self.cli.load_config(args_nt)["tray"])
+
+        # 3. start_local_listener passes --tray or --no-tray
+        with tempfile.TemporaryDirectory() as td:
+            exe_p = Path(td) / "win-ssh-gui.exe"
+            tok_p = Path(td) / "win-ssh-gui.token"
+            exe_p.write_bytes(b"MZ")
+            tok_p.write_text("a" * 32, encoding="utf-8")
+            spawned = []
+            with mock.patch.object(self.cli, "_is_windows", return_value=True), \
+                 mock.patch.object(self.cli, "_tcp_port_open", return_value=True), \
+                 mock.patch.object(self.cli.subprocess, "Popen", side_effect=lambda cmd, **kw: spawned.append(list(cmd))):
+                with mock.patch.dict(os.environ, clean_env, clear=False):
+                    cfg_on = self.cli.load_default_config("/nonexistent/cfg.json", local=True, local_dir=td, gui_port=18891)
+                    self.cli.start_local_listener(cfg_on)
+                    self.assertIn("--tray", spawned[-1])
+                    cfg_off = self.cli.load_default_config("/nonexistent/cfg.json", local=True, local_dir=td, gui_port=18891, tray=False)
+                    self.cli.start_local_listener(cfg_off)
+                    self.assertIn("--no-tray", spawned[-1])
+
+        # 4. mcp-config supports --profile and all 6 clients
+        cfg_m = self.cli.load_default_config("/nonexistent/cfg.json", local=True, gui_port=18896)
+        data = self.cli.build_mcp_config_data(cfg_m, profile="core")
+        self.assertEqual(data["profile"], "core")
+        for cli_name in ("antigravity", "cursor", "windsurf", "claude_desktop", "claude", "codex"):
+            self.assertIn(cli_name, data["clients"])
+        c_args = data["clients"]["cursor"]["config"]["mcpServers"]["skydesk"]["args"]
+        self.assertIn("--profile", c_args)
+        self.assertIn("core", c_args)
+        self.assertIn("--gui-port", c_args)
+        self.assertIn("18896", c_args)
 
 
 if __name__ == "__main__":
