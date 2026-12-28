@@ -1,10 +1,11 @@
-"""JSON-RPC 2.0 stdio server loop and CLI entrypoint for win-ssh-gui MCP."""
+"""JSON-RPC 2.0 stdio server loop and CLI entrypoint for SkyDesk (formerly win-ssh-gui) MCP."""
 from __future__ import annotations
 
 import argparse
 import collections
 import json
 import os
+from pathlib import Path
 import sys
 import threading
 
@@ -77,28 +78,35 @@ def _execute_tool_call(rid, tool_name: str, tool_args: dict) -> None:
         reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": f"Internal error: {exc}"}})
 
 
+def _default_mcp_prog() -> str:
+    argv0 = Path(sys.argv[0]).name if sys.argv else ""
+    if argv0 in ("skydesk-mcp", "win-ssh-gui-mcp"):
+        return argv0
+    return "skydesk-mcp"
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="win-ssh-gui-mcp", description="Stdio MCP server for win-ssh-gui")
+    p = argparse.ArgumentParser(prog=_default_mcp_prog(), description="Stdio MCP server for SkyDesk (formerly win-ssh-gui)")
     p.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     p.add_argument("--local", dest="local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH)")
-    p.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding WIN_SSH_GUI_LOCAL=1 or config")
+    p.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding SKYDESK_LOCAL / WIN_SSH_GUI_LOCAL=1 or config")
     p.add_argument("--auto-init", dest="auto_init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call")
-    p.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding WIN_SSH_GUI_AUTO_INIT=1 or config")
+    p.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding SKYDESK_AUTO_INIT / WIN_SSH_GUI_AUTO_INIT=1 or config")
     p.add_argument("--profile", choices=("full", "core", "realtime"), default=None, help="Tool profile: 'full' (14 tools, default), 'core' (7 tools), or 'realtime' (6 tools, wait_ms=0, sticky ROI)")
-    p.add_argument("--region", default=None, help="Default sticky ROI capture rect 'x,y,width,height' (or WIN_SSH_GUI_REGION)")
-    p.add_argument("--if-changed-from", default=None, help="Default frame-diff gating: 'auto' (skip unchanged frames) or 16-hex hash (or WIN_SSH_GUI_IF_CHANGED_FROM)")
+    p.add_argument("--region", default=None, help="Default sticky ROI capture rect 'x,y,width,height' (or SKYDESK_REGION / WIN_SSH_GUI_REGION)")
+    p.add_argument("--if-changed-from", default=None, help="Default frame-diff gating: 'auto' (skip unchanged frames) or 16-hex hash (or SKYDESK_IF_CHANGED_FROM / WIN_SSH_GUI_IF_CHANGED_FROM)")
     p.add_argument("--recipes", action="store_true", default=None, help="Opt-in safe JSON recipe tool (win_gui_recipe; default off)")
     p.add_argument("--recipes-dir", default="", help="Directory for --recipes JSON files")
-    p.add_argument("--targets", default=None, help="Opt-in JSON file mapping named Windows targets for multi-target routing (or WIN_SSH_GUI_TARGETS)")
+    p.add_argument("--targets", default=None, help="Opt-in JSON file mapping named Windows targets for multi-target routing (or SKYDESK_TARGETS / WIN_SSH_GUI_TARGETS)")
     p.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (unsafe; default off)")
-    p.add_argument("--config", default="", help="Path to win-ssh-gui JSON config")
+    p.add_argument("--config", default="", help="Path to SkyDesk / win-ssh-gui JSON config")
     p.add_argument("--gui-port", type=int, default=None, help="Loopback listener port (default 18799)")
     p.add_argument("--local-dir", default="", help="Local install dir in --local mode")
     p.add_argument("--token-file", default="", help="Explicit local token file path in --local mode")
     p.add_argument("--read-only", action="store_true", default=None, help="Expose only read-only tools (ping, status, shot, uia, wait_for)")
     p.add_argument("--disable-tools", default="", help="Comma-separated list of MCP tool names to disable")
     p.add_argument("--require-active-console", action="store_true", default=None, help="Enforce require_active_console=true on all mutating tools")
-    p.add_argument("--human", choices=HUMAN_PROFILES, default=None, help="Optional experimental human-like input pacing default (off|subtle|natural|casual; or WIN_SSH_GUI_HUMAN)")
+    p.add_argument("--human", choices=HUMAN_PROFILES, default=None, help="Optional experimental human-like input pacing default (off|subtle|natural|casual; or SKYDESK_HUMAN / WIN_SSH_GUI_HUMAN)")
     return p
 
 
@@ -214,7 +222,7 @@ def main(argv=None) -> None:
                 res = {
                     "protocolVersion": proto,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "win-ssh-gui", "version": VERSION},
+                    "serverInfo": {"name": "skydesk", "version": VERSION},
                     "instructions": get_server_instructions(),
                 }
                 reply({"jsonrpc": "2.0", "id": rid, "result": res})

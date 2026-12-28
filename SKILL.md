@@ -1,30 +1,31 @@
 ---
-name: win-ssh-gui
-description: Control a Windows 10/11 desktop locally (--local --auto-init) or remotely over SSH via the win-ssh-gui CLI or MCP server. Use when the user asks to inspect windows, take screenshots, click/type/drag/scroll in Windows apps, read UIA trees, or automate Windows GUI workflows.
+name: skydesk
+description: Control a Windows 10/11 desktop locally (--local --auto-init) or remotely over SSH via the SkyDesk (formerly win-ssh-gui) CLI or MCP server. Use when the user asks to inspect windows, take screenshots, click/type/drag/scroll in Windows apps, read UIA trees, or automate Windows GUI workflows.
 ---
 
-# win-ssh-gui (v5.0.0)
+# SkyDesk (formerly `win-ssh-gui`, v5.0.0)
 
-Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and built-in .NET 4.x `csc.exe`): single 112.5 KB (`115,200` B) C# `.exe` compiled from 7 modular `windows/*.cs` files, ~24 MB bridge RSS (~55-57 MB with Python MCP), native `CUIAutomation8` control patterns, 32bpp DIB/PrintWindow capture, v2 mutual HMAC auth, hardware (`Ctrl+Alt+Pause`) + mouse kill-switch.
+Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and built-in .NET 4.x `csc.exe`): single `112.5 KB` (`115,200` B) C# `.exe` compiled from 7 modular `windows/*.cs` files, `23.7 MB` idle WS / `87.2 MB` peak WS (`53.3 MB` private, `99.0 MB` OS peak WS) under 1440p screenshot + UIA bursts, native `CUIAutomation8` control patterns, 32bpp DIB/PrintWindow capture, v2 mutual HMAC auth, hardware (`Ctrl+Alt+Pause`) + mouse kill-switch.
 
 ## 1-Command Setup
 
 - **Local Windows / Windows VM (zero SSH):**
   ```powershell
   # MCP one-liner (auto-compiles and starts listener on first call)
-  uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init
+  uvx --from skydesk skydesk-mcp --local --auto-init
   # Lean 7-tool profile (~1.97K tokens instead of ~3.83K)
-  uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --profile core
+  uvx --from skydesk skydesk-mcp --local --auto-init --profile core
   # Ultra-compact 6-tool realtime loop (~1.76K tokens, wait_ms=0, sticky ROI, frame-diff gating)
-  uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --profile realtime --region 0,0,1280,720 --if-changed-from auto
+  uvx --from skydesk skydesk-mcp --local --auto-init --profile realtime --region 0,0,1280,720 --if-changed-from auto
   ```
 - **Antigravity CLI MCP config path:** `~/.gemini/config/mcp_config.json` (Windows: `%USERPROFILE%\.gemini\config\mcp_config.json`).
 - **Remote Linux/macOS -> Windows over SSH:**
   ```bash
-  uvx win-ssh-gui init
-  uvx --from win-ssh-gui win-ssh-gui-mcp
+  uvx skydesk init
+  uvx --from skydesk skydesk-mcp
   ```
-- **Health check:** `uvx win-ssh-gui doctor --local` (or `uvx win-ssh-gui doctor`).
+- **Health check:** `uvx skydesk doctor --local` (or `uvx skydesk doctor`).
+- **Backward compatibility:** Legacy commands (`win-ssh-gui`, `win-ssh-gui-mcp`), `WIN_SSH_GUI_*` env vars (fallback for `SKYDESK_*`), `~/.config/win-ssh-gui/config.json`, and all `win_gui_*` MCP tool names remain 100% supported.
 
 ## Optimal Agent Loop
 
@@ -41,7 +42,7 @@ Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and
 - `--profile realtime`: **6 low-latency tools** (`7,024` chars / ~1.76K tokens): `win_gui_shot`, `win_gui_focus`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_batch` with `wait_ms=0`, sticky `--region` ROI, `--if-changed-from auto`, and `diff_bbox=true` defaults.
 - `win_gui_shot`: supports `redact_passwords=true` (free auto-masking on `annotate=true`), `diff_bbox=true`, and zero-overhead `blank_frame: true` detection on empty `PrintWindow` frames.
 - `win_gui_uia`: opt-in `cache_ttl_ms` (validates via fast `ping`, invalidated on any mutating action), `diff_only=true`, and automatic repetitive `ListItem`/`DataItem` deduplication.
-- `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir <dir>`): opt-in **15th tool** `win_gui_recipe`; `--targets <json-file>` (`WIN_SSH_GUI_TARGETS`): opt-in parallel multi-target routing; `--human off|subtle|natural|casual` (default `off`).
+- `--recipes` (`SKYDESK_RECIPES=1` / `WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir <dir>`): opt-in **15th tool** `win_gui_recipe`; `--targets <json-file>` (`SKYDESK_TARGETS` / `WIN_SSH_GUI_TARGETS`): opt-in parallel multi-target routing; `--human off|subtle|natural|casual` (default `off`).
 - Safety flags: `--read-only`, `--disable-tools <csv>`, `--require-active-console`.
 
 ## Safety & Error Recovery

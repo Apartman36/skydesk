@@ -71,8 +71,25 @@ from .uia_cache import (
 )
 
 
+def _env_with_key(suffix: str) -> tuple:
+    primary = f"SKYDESK_{suffix}"
+    val = os.environ.get(primary)
+    if val is not None and val != "":
+        return val, primary
+    legacy = f"WIN_SSH_GUI_{suffix}"
+    val = os.environ.get(legacy)
+    if val is not None and val != "":
+        return val, legacy
+    return "", primary
+
+
+def _env(suffix: str, default: str = "") -> str:
+    val, _ = _env_with_key(suffix)
+    return val if val != "" else default
+
+
 def _default_cli_path() -> str:
-    env_cli = os.environ.get("WIN_SSH_GUI_CLI")
+    env_cli = _env("CLI")
     if env_cli:
         return env_cli
     here = Path(__file__).resolve()
@@ -125,25 +142,31 @@ _RUNTIME_OPTS = {
     "if_changed_from": None,
 }
 
-_CONFIG_ENV_KEYS = (
-    "WIN_SSH_GUI_CONFIG",
-    "WIN_SSH_GUI_LOCAL",
-    "WIN_SSH_GUI_ALLOW_V1_FALLBACK",
-    "WIN_SSH_GUI_LEGACY_AUTH",
-    "WIN_SSH_GUI_AUTO_INIT",
-    "WIN_SSH_GUI_LOCAL_DIR",
-    "WIN_SSH_GUI_TOKEN_FILE",
-    "WIN_SSH_GUI_HOST",
-    "WIN_SSH_GUI_SSH_PORT",
-    "WIN_SSH_GUI_KEY",
-    "WIN_SSH_GUI_PORT",
-    "WIN_SSH_GUI_TASK",
-    "WIN_SSH_GUI_REMOTE_DIR",
-    "WIN_SSH_GUI_EXE_NAME",
-    "WIN_SSH_GUI_TOKEN_NAME",
-    "WIN_SSH_GUI_TOKEN_CACHE",
-    "WIN_SSH_GUI_CONTROL_PERSIST",
-    "WIN_SSH_GUI_HUMAN",
+_CONFIG_ENV_SUFFIXES = (
+    "CONFIG",
+    "LOCAL",
+    "ALLOW_V1_FALLBACK",
+    "LEGACY_AUTH",
+    "AUTO_INIT",
+    "LOCAL_DIR",
+    "TOKEN_FILE",
+    "HOST",
+    "SSH_PORT",
+    "KEY",
+    "PORT",
+    "TASK",
+    "REMOTE_DIR",
+    "EXE_NAME",
+    "TOKEN_NAME",
+    "TOKEN_CACHE",
+    "CONTROL_PERSIST",
+    "HUMAN",
+)
+
+_CONFIG_ENV_KEYS = tuple(
+    f"{prefix}_{suffix}"
+    for suffix in _CONFIG_ENV_SUFFIXES
+    for prefix in ("SKYDESK", "WIN_SSH_GUI")
 )
 
 _AUTO_INIT_NEVER_CODES = frozenset({
@@ -183,6 +206,10 @@ class _ToolDisabledError(Exception):
 
 def _parse_bool_env(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_bool_env_suffix(suffix: str) -> bool:
+    return _env(suffix).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _parse_disabled_tools(raw: str) -> set:
@@ -281,7 +308,7 @@ def configure_runtime(
         if not eff_targets.strip():
             raise ValueError("targets config path must not be empty")
     else:
-        eff_targets = os.environ.get("WIN_SSH_GUI_TARGETS", "").strip()
+        eff_targets = _env("TARGETS").strip()
 
     if eff_targets:
         loaded_targets = _load_targets_file(
@@ -308,7 +335,7 @@ def configure_runtime(
 
 def _get_profile() -> str:
     prof_opt = _RUNTIME_OPTS.get("profile")
-    raw = prof_opt if prof_opt is not None else os.environ.get("WIN_SSH_GUI_PROFILE", "")
+    raw = prof_opt if prof_opt is not None else _env("PROFILE")
     norm = str(raw).strip().lower()
     if norm in ("core", "realtime"):
         return norm
@@ -331,9 +358,10 @@ def _get_default_region():
     reg = _RUNTIME_OPTS.get("region")
     if isinstance(reg, list):
         return list(reg)
-    env_reg = os.environ.get("WIN_SSH_GUI_REGION", "").strip()
+    env_reg, env_key = _env_with_key("REGION")
+    env_reg = env_reg.strip()
     if env_reg:
-        return _parse_region_str(env_reg, "WIN_SSH_GUI_REGION")
+        return _parse_region_str(env_reg, env_key)
     return None
 
 
@@ -341,7 +369,7 @@ def _get_default_if_changed_from() -> str:
     icf = _RUNTIME_OPTS.get("if_changed_from")
     if icf:
         return str(icf).strip()
-    return os.environ.get("WIN_SSH_GUI_IF_CHANGED_FROM", "").strip()
+    return _env("IF_CHANGED_FROM").strip()
 
 
 def _frame_scope_key(payload: dict) -> str:
@@ -437,24 +465,24 @@ def _apply_if_changed_gating(payload: dict, a: dict, target: str = None) -> str:
 
 def _is_recipes_enabled() -> bool:
     opt = _RUNTIME_OPTS.get("recipes")
-    return bool(opt) if opt is not None else _parse_bool_env("WIN_SSH_GUI_RECIPES")
+    return bool(opt) if opt is not None else _parse_bool_env_suffix("RECIPES")
 
 
 def _get_recipes_dir() -> str:
     d = _RUNTIME_OPTS.get("recipes_dir")
     if d:
         return str(d)
-    return os.environ.get("WIN_SSH_GUI_RECIPES_DIR", "").strip()
+    return _env("RECIPES_DIR").strip()
 
 
 def _is_read_only() -> bool:
     ro_opt = _RUNTIME_OPTS.get("read_only")
-    return bool(ro_opt) if ro_opt is not None else _parse_bool_env("WIN_SSH_GUI_READ_ONLY")
+    return bool(ro_opt) if ro_opt is not None else _parse_bool_env_suffix("READ_ONLY")
 
 
 def _get_disabled_tools() -> set:
     dis_opt = _RUNTIME_OPTS.get("disable_tools")
-    return set(dis_opt) if dis_opt is not None else _parse_disabled_tools(os.environ.get("WIN_SSH_GUI_DISABLE_TOOLS", ""))
+    return set(dis_opt) if dis_opt is not None else _parse_disabled_tools(_env("DISABLE_TOOLS"))
 
 
 def _known_tool_names() -> frozenset:
@@ -483,7 +511,7 @@ def _is_human_schema_enabled() -> bool:
     opt = _RUNTIME_OPTS.get("human")
     if opt is not None:
         return opt != "off"
-    env_raw = os.environ.get("WIN_SSH_GUI_HUMAN", "").strip().lower()
+    env_raw = _env("HUMAN").strip().lower()
     return bool(env_raw and env_raw in HUMAN_PROFILES and env_raw != "off")
 
 
@@ -548,7 +576,7 @@ def _get_cli_module():
             import importlib.machinery
             import importlib.util
 
-            cli_path = os.environ.get("WIN_SSH_GUI_CLI") or CLI
+            cli_path = _env("CLI") or CLI
             loader = importlib.machinery.SourceFileLoader("win_ssh_gui_cli_inproc", cli_path)
             spec = importlib.util.spec_from_loader("win_ssh_gui_cli_inproc", loader)
             if spec is None or spec.loader is None:
@@ -560,8 +588,13 @@ def _get_cli_module():
 
 
 def _get_cached_config(cli) -> dict:
-    cfg_path = _RUNTIME_OPTS.get("config") or os.environ.get("WIN_SSH_GUI_CONFIG", "")
-    resolved_path = Path(cfg_path) if cfg_path else cli.DEFAULT_CONFIG_PATH
+    cfg_path = _RUNTIME_OPTS.get("config") or _env("CONFIG")
+    if cfg_path:
+        resolved_path = Path(cfg_path)
+    elif hasattr(cli, "resolve_default_config_path"):
+        resolved_path = cli.resolve_default_config_path()
+    else:
+        resolved_path = cli.DEFAULT_CONFIG_PATH
     try:
         st = resolved_path.stat()
         mtime_ns = (st.st_mtime_ns, st.st_size)
@@ -671,7 +704,7 @@ def _extract_guard_args(a: dict) -> tuple:
     expected_str = _as_str(a, "expected_layout_hash", default="").strip()
     req_active = _as_bool(a, "require_active_console", default=False)
     force_opt = _RUNTIME_OPTS.get("require_active_console")
-    force_active = bool(force_opt) if force_opt is not None else _parse_bool_env("WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE")
+    force_active = bool(force_opt) if force_opt is not None else _parse_bool_env_suffix("REQUIRE_ACTIVE_CONSOLE")
     if force_active:
         req_active = True
     return expected_str, req_active
@@ -698,10 +731,11 @@ def _resolve_human_arg(a: dict, cfg: dict = None) -> str:
     opt = _RUNTIME_OPTS.get("human")
     if opt is not None:
         return opt
-    env_raw = os.environ.get("WIN_SSH_GUI_HUMAN", "").strip().lower()
+    env_raw, env_key = _env_with_key("HUMAN")
+    env_raw = env_raw.strip().lower()
     if env_raw:
         if env_raw not in HUMAN_PROFILES:
-            raise ValueError(f"Invalid WIN_SSH_GUI_HUMAN: {env_raw!r} (expected one of: {', '.join(HUMAN_PROFILES)})")
+            raise ValueError(f"Invalid {env_key}: {env_raw!r} (expected one of: {', '.join(HUMAN_PROFILES)})")
         return env_raw
     if isinstance(cfg, dict) and cfg.get("human"):
         cfg_h = str(cfg.get("human")).strip().lower()

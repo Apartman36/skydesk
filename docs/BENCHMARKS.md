@@ -1,4 +1,4 @@
-# Benchmarks (`win-ssh-gui` v5.0.0)
+# Benchmarks (`SkyDesk` / `win-ssh-gui` v5.0.0)
 
 All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux -> Windows 11`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<= 125 KB`, 0 warnings) + `--local` smoke checks on every push.
 
@@ -17,15 +17,15 @@ Recorded on **2026-12-27** on the same Windows 11 Pro machine (`AMD Ryzen 7 8700
 | :--- | ---: | ---: | ---: |
 | Compiled `.exe` (`csc.exe /warn:4 /warnaserror /optimize`) | `87,552` B (`85.5 KB`, 6 `.cs`) | **`115,200` B (`112.5 KB`, 7 `.cs`)** | `+27.0 KB` (`0` warnings) |
 | Third-party pip dependencies | `0` | **`0`** | `0` |
-| Windows Defender (`MpCmdRun -ScanType 3`, RTP ON) | RTP active | **`0` threats** (rc=`0`, sig `1.467.201.0` on `7986b28`) | Clean |
+| Windows Defender (`MpCmdRun -ScanType 3`, RTP ON) | RTP active | **`0` threats** (rc=`0`, sig `1.467.201.0` on `c0affc1`) | Clean |
 | MCP `--profile realtime` (6 tools) | N/A | **`7,024` chars (`~1,756` tok)** | New low-latency profile |
 | MCP `--profile core` (7 tools) | `7,840` chars (`~1,960` tok) | **`7,887` chars (`~1,972` tok)** | `+0.6%` (`+47` c) |
 | MCP `--profile full` (14 tools) | `15,299` chars (`~3,825` tok) | **`15,316` chars (`~3,829` tok)** | `+0.1%` (`+17` c, `< 15,350` c) |
-| Idle Working Set / Private RAM* | `71.93` / `106.61 MB` (warm resident) | `30.20` / `20.74 MB` (fresh start) | Not directly comparable* |
-| Peak Working Set / Private RAM (Layer 1 suite)* | `140.46` / `133.94 MB` (warm resident) | `137.48` / `105.44 MB` (fresh `7986b28`) | See RAM diet note* |
-| Unit + static C# audit tests | `183/183` PASS | **`200/200` PASS** | `+17` tests |
+| Idle Working Set / Private RAM* | `71.93` / `106.61 MB` (warm resident) | **`23.70` / `19.11 MB`** (fresh `c0affc1`, pre-diet `30.20 / 20.74 MB`) | `-21.5%` WS vs `7986b28` |
+| Peak Working Set / Private RAM (1440p burst)* | `140.46` / `133.94 MB` (warm resident) | **`87.20` / `53.26 MB`** (OS Peak WS **`98.98 MB`**, post-burst `87.18 / 53.23 MB`) | **`-36.6%` WS / `-49.5%` Priv** vs `7986b28` (`137.48 / 105.44 MB`) |
+| Unit + static C# audit tests | `183/183` PASS | **`203/203` PASS** | `+20` tests |
 
-*SHA-256 of final compiled `v5.0.0` binary: `76DA9098189D94310F98B89DFC7DA311AD27A133FF237112C014B72830B30588` (`115,200` B / `112.5 KB`, `0` compiler warnings). Honest RAM note: the `2026-12-27` Layer 1 run compared an already-warm resident `v4.0.0` listener (port `18799`) against a fresh `v5.0.0` (`7986b28`) process (port `18895`), so raw peak private figures (`133.94` vs `105.44 MB`) are NOT a like-for-like RAM reduction. Following the final v5.0.0 memory audit, the C# listener eliminated eager `DibSurface.HashBuf` LOH allocations (replaced with a 64 KB SOH streaming `_scanBuf` and `Marshal.ReadInt32`), switched `diff_bbox` to a 4x downsampled 3-byte BGR grid (`~0.66 MB` at 1440p vs `14.75 MB` LOH), disposes `_winSurface` immediately after `PrintWindow` blit, and skips caching large `>64 KB` read-only responses in `_reqDedup`.*
+*SHA-256 of verified `c0affc1` binary: `8CE15E7E2D985F72355538EBC76312B52280EB3F97CD7C5123C44BDEC9352723` (`115,200` B / `112.5 KB`, `0` compiler warnings, `0` Windows Defender threats). Post-RAM-diet live verification on `c0affc1` (2026-12-28, same Windows 11 RTX host, isolated Session 2 port `18895`, 13x 1440p shots including `diff_bbox=true` + `annotate=true` and 10x fresh + 10x cached UIA): eliminating eager `DibSurface.HashBuf` LOH arrays (64 KB streaming `_scanBuf`), switching `diff_bbox` to a 4x downsampled 3-byte BGR grid (`~0.66 MB` vs `14.75 MB` LOH), disposing `_winSurface` immediately after `PrintWindow` blit, and skipping `>64 KB` read-only entries in `_reqDedup` cut Peak WS from `137.48 MB` to **`87.20 MB`** (`-36.6%`), OS Peak WS from `152.11 MB` to **`98.98 MB`** (`-34.9%`), and Peak Private from `105.44 MB` to **`53.26 MB`** (`-49.5%`), with local TCP p50 cold start `52.64 ms`, `ping` `0.94 ms`, 1440p JPEG `shot` `138.57 ms` (`190.2 KB`), `diff_bbox` `140.59 ms`, `annotate+diff_bbox` `188.46 ms`, UIA fresh `21.04 ms`, and UIA cached `6.41 ms` (`10/10` hits). Note that the `2026-12-27` `v4.0.0` baseline was measured on a warm resident listener (port `18799`), whereas `v5.0.0` (`7986b28` and `c0affc1`) ran on fresh isolated processes (port `18895`).*
 
 ### 0.2 Transport Comparison: SSH Linux->Win vs Local Windows (`v4.0.0` vs `v5.0.0`)
 

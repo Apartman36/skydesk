@@ -8,4 +8,4 @@ RUN pip install --no-cache-dir --require-hashes -r .github/requirements-docker.t
     && useradd --create-home --shell /bin/sh appuser
 
 USER appuser
-ENTRYPOINT ["win-ssh-gui-mcp"]
+ENTRYPOINT ["skydesk-mcp"]

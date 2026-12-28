@@ -188,6 +188,13 @@ jobs:
               assert req in names, f"Missing {req} in built wheel: {sorted(names)}"
           print("sdist -> wheel packaging check passed:", whl)
           EOF
+          python3 -m venv .venv-smoke
+          .venv-smoke/bin/pip install --quiet --no-deps dist-wheel/*.whl
+          .venv-smoke/bin/skydesk --help >/dev/null
+          .venv-smoke/bin/skydesk-mcp --help >/dev/null
+          .venv-smoke/bin/win-ssh-gui --help >/dev/null
+          .venv-smoke/bin/win-ssh-gui-mcp --help >/dev/null
+          rm -rf .venv-smoke
       - name: CLI security validation checks
         run: |
           python3 - <<'EOF'
@@ -215,7 +222,7 @@ jobs:
           p = subprocess.run([sys.executable, "mcp/win_ssh_gui_mcp.py"], input=reqs, capture_output=True, text=True, check=True)
           lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
           assert len(lines) == 6, lines
-          assert lines[0]["result"]["serverInfo"]["name"] == "win-ssh-gui"
+          assert lines[0]["result"]["serverInfo"]["name"] == "skydesk"
           assert lines[0]["result"]["serverInfo"]["version"] == "5.0.0"
           assert lines[0]["result"]["protocolVersion"] == "2025-11-25"
           instr = lines[0]["result"]["instructions"]

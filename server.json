@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.Apartman36/win-ssh-gui",
-  "title": "win-ssh-gui",
-  "description": "112.5 KB C# Windows GUI bridge (local/SSH), 0 pip deps, CUIAutomation8 patterns & realtime MCP",
+  "name": "io.github.Apartman36/skydesk",
+  "title": "SkyDesk",
+  "description": "112.5 KB C# Windows GUI bridge (local + SSH fleet), 0 pip deps, CUIAutomation8 & realtime MCP",
   "version": "5.0.0",
   "repository": {
-    "url": "https://github.com/Apartman36/win-ssh-gui",
+    "url": "https://github.com/Apartman36/skydesk",
     "source": "github"
   },
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
-      "identifier": "win-ssh-gui",
+      "identifier": "skydesk",
       "version": "5.0.0",
       "runtimeHint": "uvx",
       "transport": {

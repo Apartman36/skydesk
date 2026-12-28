@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug, regression, or compatibility issue in win-ssh-gui
+description: Report a bug, regression, or compatibility issue in SkyDesk (formerly win-ssh-gui)
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -10,14 +10,14 @@ body:
       options:
         - Local Windows / VM (--local)
         - Remote SSH (Linux/macOS -> Windows)
-        - MCP Server (win-ssh-gui-mcp)
+        - MCP Server (skydesk-mcp / win-ssh-gui-mcp)
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: win-ssh-gui Version & Environment
-      placeholder: "e.g. v4.0.0, Windows 11 24H2, Python 3.12, Claude Code / Codex"
+      label: SkyDesk Version & Environment
+      placeholder: "e.g. v5.0.0, Windows 11 24H2, Python 3.12, Claude Code / Codex"
     validations:
       required: true
   - type: textarea
@@ -30,5 +30,5 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `win-ssh-gui doctor` (redact host/paths if needed)
+      label: Output of `skydesk doctor` (redact host/paths if needed)
       render: json

@@ -1,4 +1,4 @@
-"""Console entry points for `win-ssh-gui` and `win-ssh-gui-mcp` (uvx/pipx)."""
+"""Console entry points for `skydesk` / `skydesk-mcp` and legacy `win-ssh-gui` / `win-ssh-gui-mcp` aliases (uvx/pipx)."""
 from __future__ import annotations
 
 import importlib.machinery
@@ -39,7 +39,9 @@ def run_cli() -> None:
 
 def run_mcp() -> None:
     cli_path = _resolve_script("cli/win-ssh-gui", "win-ssh-gui")
-    os.environ.setdefault("WIN_SSH_GUI_CLI", str(cli_path))
+    if not os.environ.get("SKYDESK_CLI") and not os.environ.get("WIN_SSH_GUI_CLI"):
+        os.environ["SKYDESK_CLI"] = str(cli_path)
+        os.environ["WIN_SSH_GUI_CLI"] = str(cli_path)
     from win_ssh_gui.mcp.server import main as mcp_main
 
     mcp_main(sys.argv[1:])

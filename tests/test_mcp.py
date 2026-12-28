@@ -3331,6 +3331,65 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertEqual(st0["shot_max_width"], 640)
             self.assertNotIn("max_width", st0)
 
+    def test_skydesk_env_vars_and_server_info_branding(self):
+        # 1. initialize returns serverInfo.name == "skydesk" while preserving all 14 win_gui_* tool names
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        ]) + "\n"
+        env_clean = {k: v for k, v in os.environ.items() if not k.startswith(("SKYDESK_", "WIN_SSH_GUI_"))}
+        p = subprocess.run(
+            [sys.executable, str(MCP_PATH)],
+            input=reqs,
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env_clean,
+        )
+        lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
+        self.assertEqual(lines[0]["result"]["serverInfo"], {"name": "skydesk", "version": "5.0.0"})
+        names = [t["name"] for t in lines[1]["result"]["tools"]]
+        self.assertEqual(len(names), 14)
+        self.assertTrue(all(n.startswith("win_gui_") for n in names))
+
+        # 2. SKYDESK_* env vars work and override legacy WIN_SSH_GUI_* in MCP runtime
+        clear_env = {k: "" for k in os.environ if k.startswith(("SKYDESK_", "WIN_SSH_GUI_"))}
+        with mock.patch.dict(os.environ, {
+            **clear_env,
+            "SKYDESK_PROFILE": "realtime",
+            "WIN_SSH_GUI_PROFILE": "full",
+            "SKYDESK_REGION": "10,20,800,600",
+            "SKYDESK_IF_CHANGED_FROM": "auto",
+            "SKYDESK_READ_ONLY": "1",
+            "SKYDESK_REQUIRE_ACTIVE_CONSOLE": "1",
+            "SKYDESK_HUMAN": "subtle",
+            "WIN_SSH_GUI_HUMAN": "casual",
+            "SKYDESK_RECIPES": "1",
+        }, clear=False):
+            self.mcp.configure_runtime()
+            self.assertEqual(self.mcp._get_profile(), "realtime")
+            self.assertEqual(self.mcp._get_default_region(), [10, 20, 800, 600])
+            self.assertEqual(self.mcp._get_default_if_changed_from(), "auto")
+            self.assertTrue(self.mcp._is_read_only())
+            self.assertTrue(self.mcp._is_recipes_enabled())
+            self.assertEqual(self.mcp._resolve_human_arg({}), "subtle")
+            self.assertEqual(self.mcp._extract_guard_args({})[1], True)
+
+        # 3. Transparent fallback to WIN_SSH_GUI_* when SKYDESK_* is unset
+        with mock.patch.dict(os.environ, {
+            **clear_env,
+            "WIN_SSH_GUI_PROFILE": "core",
+            "WIN_SSH_GUI_DISABLE_TOOLS": "win_gui_key",
+            "WIN_SSH_GUI_HUMAN": "natural",
+        }, clear=False):
+            self.mcp.configure_runtime()
+            self.assertEqual(self.mcp._get_profile(), "core")
+            self.assertIn("win_gui_key", self.mcp._get_disabled_tools())
+            self.assertEqual(self.mcp._resolve_human_arg({}), "natural")
+
+        # Restore clean runtime state
+        self.mcp.configure_runtime()
+
 
 if __name__ == "__main__":
     unittest.main()

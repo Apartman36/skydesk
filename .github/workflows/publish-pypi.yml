@@ -172,7 +172,7 @@ jobs:
           bundle_path = pathlib.Path(os.environ["BUNDLE_PATH"])
           tag = os.environ["RELEASE_TAG"]
           data = json.loads(bundle_path.read_text(encoding="utf-8"))
-          out = pathlib.Path("release-signatures") / f"win-ssh-gui-{tag}.intoto.jsonl"
+          out = pathlib.Path("release-signatures") / f"skydesk-{tag}.intoto.jsonl"
           out.write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
           print(f"Wrote verified SLSA provenance bundle: {out} ({out.stat().st_size} bytes)")
           EOF

@@ -548,23 +548,23 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertTrue(srv_path.is_file(), "Root server.json must exist")
         srv = json.loads(srv_path.read_text(encoding="utf-8"))
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
-        self.assertEqual(srv["name"], "io.github.Apartman36/win-ssh-gui")
-        self.assertEqual(srv["title"], "win-ssh-gui")
+        self.assertEqual(srv["name"], "io.github.Apartman36/skydesk")
+        self.assertEqual(srv["title"], "SkyDesk")
         self.assertEqual(srv["version"], "5.0.0")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
-        self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/win-ssh-gui", "source": "github"})
+        self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/skydesk", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
         self.assertEqual(len(srv["packages"]), 1)
         pkg = srv["packages"][0]
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
-        self.assertEqual(pkg["identifier"], "win-ssh-gui")
+        self.assertEqual(pkg["identifier"], "skydesk")
         self.assertEqual(pkg["version"], "5.0.0")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("<!-- mcp-name: io.github.Apartman36/win-ssh-gui -->", readme)
+        self.assertIn("<!-- mcp-name: io.github.Apartman36/skydesk -->", readme)
         self.assertIn(
             "[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)",
             readme,
@@ -1107,6 +1107,36 @@ class TestCSharpV20Audit(unittest.TestCase):
         # Block B Item 11: Erroneous -21.3% Peak Private RAM claim removed from docs
         for doc_rel in ("README.md", "docs/BENCHMARKS.md", "CHANGELOG.md"):
             self.assertNotIn("-21.3%", (REPO_ROOT / doc_rel).read_text(encoding="utf-8"))
+
+    def test_v500_skydesk_pyproject_and_brand_assets(self):
+        pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        for tok in (
+            'name = "skydesk"',
+            'version = "5.0.0"',
+            'Homepage = "https://github.com/Apartman36/skydesk"',
+            'Repository = "https://github.com/Apartman36/skydesk"',
+            'skydesk = "win_ssh_gui.entry:run_cli"',
+            'skydesk-mcp = "win_ssh_gui.entry:run_mcp"',
+            'win-ssh-gui = "win_ssh_gui.entry:run_cli"',
+            'win-ssh-gui-mcp = "win_ssh_gui.entry:run_mcp"',
+        ):
+            self.assertIn(tok, pyproj, f"Missing {tok!r} in pyproject.toml")
+
+        assets_dir = REPO_ROOT / "docs" / "assets"
+        for fname in (
+            "skydesk-icon.svg",
+            "skydesk-icon.png",
+            "skydesk-banner.svg",
+            "skydesk-banner.png",
+            "chart-v5-vs-deskdive-windowsmcp.png",
+        ):
+            p = assets_dir / fname
+            self.assertTrue(p.is_file() and p.stat().st_size > 0, f"Missing brand/chart asset: {p}")
+
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/assets/skydesk-banner.png", readme)
+        self.assertIn("docs/assets/chart-v5-vs-deskdive-windowsmcp.png", readme)
+        self.assertIn("uvx --from skydesk skydesk-mcp", readme)
 
 
 if __name__ == "__main__":

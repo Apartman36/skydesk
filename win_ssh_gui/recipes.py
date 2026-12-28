@@ -41,11 +41,18 @@ class RecipeError(Exception):
 
 
 def default_recipes_dir() -> Path:
-    env_dir = os.environ.get("WIN_SSH_GUI_RECIPES_DIR", "").strip()
+    env_dir = os.environ.get("SKYDESK_RECIPES_DIR", "").strip() or os.environ.get("WIN_SSH_GUI_RECIPES_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser()
     if os.name == "nt" and os.environ.get("LOCALAPPDATA", "").strip():
-        return Path(os.environ["LOCALAPPDATA"].strip()) / "win-ssh-gui" / "recipes"
+        lad = Path(os.environ["LOCALAPPDATA"].strip())
+        skydesk_dir = lad / "skydesk" / "recipes"
+        if skydesk_dir.exists():
+            return skydesk_dir
+        return lad / "win-ssh-gui" / "recipes"
+    skydesk_dir = Path.home() / ".config" / "skydesk" / "recipes"
+    if skydesk_dir.exists():
+        return skydesk_dir
     return Path.home() / ".config" / "win-ssh-gui" / "recipes"
 
 

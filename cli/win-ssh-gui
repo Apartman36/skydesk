@@ -30,7 +30,27 @@ import uuid
 from pathlib import Path
 
 VERSION = "5.0.0"
-DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
+SKYDESK_CONFIG_PATH = Path.home() / ".config" / "skydesk" / "config.json"
+LEGACY_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
+DEFAULT_CONFIG_PATH = LEGACY_CONFIG_PATH
+
+
+def _env(suffix: str, default: str = "") -> str:
+    val = os.environ.get(f"SKYDESK_{suffix}")
+    if val is not None and val != "":
+        return val
+    val = os.environ.get(f"WIN_SSH_GUI_{suffix}")
+    if val is not None and val != "":
+        return val
+    return default
+
+
+def resolve_default_config_path() -> Path:
+    if DEFAULT_CONFIG_PATH != LEGACY_CONFIG_PATH:
+        return DEFAULT_CONFIG_PATH
+    if SKYDESK_CONFIG_PATH.exists():
+        return SKYDESK_CONFIG_PATH
+    return LEGACY_CONFIG_PATH
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
@@ -279,7 +299,8 @@ def validate_config(cfg: dict) -> dict:
 
 
 def load_config(args) -> dict:
-    cfg_path = Path(args.config) if getattr(args, "config", "") else DEFAULT_CONFIG_PATH
+    raw_cfg_path = getattr(args, "config", "") or _env("CONFIG")
+    cfg_path = Path(raw_cfg_path) if raw_cfg_path else resolve_default_config_path()
     file_cfg = {}
     if cfg_path.exists():
         try:
@@ -291,27 +312,29 @@ def load_config(args) -> dict:
             raise ValueError(f"Config file {cfg_path} must contain a JSON object")
         file_cfg = parsed_cfg
 
-    def pick(cli_val, env_key, cfg_key, default):
+    def pick(cli_val, env_suffix, cfg_key, default):
         if cli_val is not None and cli_val != "":
             return cli_val
-        if os.environ.get(env_key):
-            return os.environ[env_key]
+        env_val = _env(env_suffix)
+        if env_val:
+            return env_val
         if cfg_key in file_cfg and file_cfg[cfg_key] not in (None, ""):
             return file_cfg[cfg_key]
         return default
 
     cli_local = getattr(args, "local", None)
+    local_env = _env("LOCAL")
     if cli_local is not None:
         is_local = bool(cli_local)
-    elif os.environ.get("WIN_SSH_GUI_LOCAL", "") != "":
-        is_local = _parse_bool(os.environ.get("WIN_SSH_GUI_LOCAL"))
+    elif local_env != "":
+        is_local = _parse_bool(local_env)
     elif "local" in file_cfg and file_cfg["local"] is not None:
         is_local = _parse_bool(file_cfg["local"])
     else:
         is_local = False
 
     cli_auto_init = getattr(args, "auto_init", None)
-    auto_init_env = os.environ.get("WIN_SSH_GUI_AUTO_INIT", "")
+    auto_init_env = _env("AUTO_INIT")
     if cli_auto_init is not None:
         auto_init = bool(cli_auto_init)
     elif auto_init_env != "":
@@ -320,24 +343,26 @@ def load_config(args) -> dict:
         auto_init = _parse_bool(file_cfg.get("auto_init"), False)
 
     cli_allow_v1 = getattr(args, "allow_v1_fallback", None)
+    v1_env = _env("ALLOW_V1_FALLBACK")
+    legacy_env = _env("LEGACY_AUTH")
     if cli_allow_v1 is not None:
         allow_v1_fallback = bool(cli_allow_v1)
-    elif os.environ.get("WIN_SSH_GUI_ALLOW_V1_FALLBACK", "") != "":
-        allow_v1_fallback = _parse_bool(os.environ.get("WIN_SSH_GUI_ALLOW_V1_FALLBACK"))
-    elif os.environ.get("WIN_SSH_GUI_LEGACY_AUTH", "") != "":
-        allow_v1_fallback = _parse_bool(os.environ.get("WIN_SSH_GUI_LEGACY_AUTH"))
+    elif v1_env != "":
+        allow_v1_fallback = _parse_bool(v1_env)
+    elif legacy_env != "":
+        allow_v1_fallback = _parse_bool(legacy_env)
     elif "allow_v1_fallback" in file_cfg and file_cfg["allow_v1_fallback"] is not None:
         allow_v1_fallback = _parse_bool(file_cfg["allow_v1_fallback"])
     else:
         allow_v1_fallback = False
 
-    host = pick(getattr(args, "host", ""), "WIN_SSH_GUI_HOST", "host", "user@127.0.0.1")
-    ssh_port = str(pick(getattr(args, "ssh_port", ""), "WIN_SSH_GUI_SSH_PORT", "ssh_port", "22"))
-    gui_port = int(pick(getattr(args, "gui_port", None), "WIN_SSH_GUI_PORT", "gui_port", 18799))
-    remote_dir = pick(getattr(args, "remote_dir", ""), "WIN_SSH_GUI_REMOTE_DIR", "remote_dir", ".ssh")
-    token_name = pick(getattr(args, "token_name", ""), "WIN_SSH_GUI_TOKEN_NAME", "token_name", "win-ssh-gui.token")
+    host = pick(getattr(args, "host", ""), "HOST", "host", "user@127.0.0.1")
+    ssh_port = str(pick(getattr(args, "ssh_port", ""), "SSH_PORT", "ssh_port", "22"))
+    gui_port = int(pick(getattr(args, "gui_port", None), "PORT", "gui_port", 18799))
+    remote_dir = pick(getattr(args, "remote_dir", ""), "REMOTE_DIR", "remote_dir", ".ssh")
+    token_name = pick(getattr(args, "token_name", ""), "TOKEN_NAME", "token_name", "win-ssh-gui.token")
 
-    explicit_token_cache = pick(getattr(args, "token_cache", ""), "WIN_SSH_GUI_TOKEN_CACHE", "token_cache", "")
+    explicit_token_cache = pick(getattr(args, "token_cache", ""), "TOKEN_CACHE", "token_cache", "")
     token_cache = str(explicit_token_cache) if explicit_token_cache else default_token_cache_path(
         host, ssh_port, gui_port, remote_dir, token_name
     )
@@ -346,19 +371,19 @@ def load_config(args) -> dict:
         "local": is_local,
         "auto_init": auto_init,
         "allow_v1_fallback": allow_v1_fallback,
-        "local_dir": str(pick(getattr(args, "local_dir", ""), "WIN_SSH_GUI_LOCAL_DIR", "local_dir", default_local_dir())),
-        "token_file": str(pick(getattr(args, "token_file", ""), "WIN_SSH_GUI_TOKEN_FILE", "token_file", "")),
+        "local_dir": str(pick(getattr(args, "local_dir", ""), "LOCAL_DIR", "local_dir", default_local_dir())),
+        "token_file": str(pick(getattr(args, "token_file", ""), "TOKEN_FILE", "token_file", "")),
         "host": host,
         "ssh_port": ssh_port,
-        "key": pick(getattr(args, "key", ""), "WIN_SSH_GUI_KEY", "key", ""),
+        "key": pick(getattr(args, "key", ""), "KEY", "key", ""),
         "gui_port": gui_port,
-        "task_name": pick(getattr(args, "task_name", ""), "WIN_SSH_GUI_TASK", "task_name", "WinSshGui"),
+        "task_name": pick(getattr(args, "task_name", ""), "TASK", "task_name", "WinSshGui"),
         "remote_dir": remote_dir,
-        "exe_name": pick(getattr(args, "exe_name", ""), "WIN_SSH_GUI_EXE_NAME", "exe_name", "win-ssh-gui.exe"),
+        "exe_name": pick(getattr(args, "exe_name", ""), "EXE_NAME", "exe_name", "win-ssh-gui.exe"),
         "token_name": token_name,
         "token_cache": token_cache,
-        "control_persist": str(pick(None, "WIN_SSH_GUI_CONTROL_PERSIST", "control_persist", "120")),
-        "human": normalize_human_profile(pick(getattr(args, "human", ""), "WIN_SSH_GUI_HUMAN", "human", "off"), default="off"),
+        "control_persist": str(pick(None, "CONTROL_PERSIST", "control_persist", "120")),
+        "human": normalize_human_profile(pick(getattr(args, "human", ""), "HUMAN", "human", "off"), default="off"),
     })
 
 
@@ -894,8 +919,8 @@ class PersistentClient:
     def _v1_fallback_allowed(cfg: dict) -> bool:
         return (
             bool(cfg.get("allow_v1_fallback"))
-            or _parse_bool(os.environ.get("WIN_SSH_GUI_ALLOW_V1_FALLBACK"))
-            or _parse_bool(os.environ.get("WIN_SSH_GUI_LEGACY_AUTH"))
+            or _parse_bool(_env("ALLOW_V1_FALLBACK"))
+            or _parse_bool(_env("LEGACY_AUTH"))
         )
 
     @staticmethod
@@ -1938,7 +1963,7 @@ def _quote_cli_arg(arg: str, is_local: bool) -> str:
 
 def build_mcp_config_data(cfg: dict) -> dict:
     is_local = bool(cfg.get("local"))
-    uvx_args = ["--from", "win-ssh-gui", "win-ssh-gui-mcp"]
+    uvx_args = ["--from", "skydesk", "skydesk-mcp"]
     extra_flags = []
     if is_local:
         extra_flags += ["--local", "--auto-init"]
@@ -1953,19 +1978,19 @@ def build_mcp_config_data(cfg: dict) -> dict:
     uvx_args += extra_flags
 
     server_entry = {"command": "uvx", "args": uvx_args}
-    json_block = {"mcpServers": {"win-ssh-gui": server_entry}}
+    json_block = {"mcpServers": {"skydesk": server_entry}}
 
     def _toml_str(s: str) -> str:
         return json.dumps(s.replace("\\", "/"))
 
     codex_toml = "\n".join([
-        "[mcp_servers.win-ssh-gui]",
+        "[mcp_servers.skydesk]",
         'command = "uvx"',
         "args = [" + ", ".join(_toml_str(a) for a in uvx_args) + "]",
     ])
     quoted_args = " ".join(_quote_cli_arg(a, is_local) for a in uvx_args)
-    claude_cmd = "claude mcp add win-ssh-gui -- uvx " + quoted_args
-    codex_cmd = "codex mcp add win-ssh-gui -- uvx " + quoted_args
+    claude_cmd = "claude mcp add skydesk -- uvx " + quoted_args
+    codex_cmd = "codex mcp add skydesk -- uvx " + quoted_args
 
     return {
         "ok": True,
@@ -2402,19 +2427,26 @@ def _build_shared_conn_parser() -> argparse.ArgumentParser:
     return shared
 
 
+def _default_cli_prog() -> str:
+    argv0 = Path(sys.argv[0]).name if sys.argv else ""
+    if argv0 in ("skydesk", "win-ssh-gui"):
+        return argv0
+    return "skydesk"
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="win-ssh-gui", description="Lightweight native Windows GUI automation (local or over SSH)")
+    parser = argparse.ArgumentParser(prog=_default_cli_prog(), description="SkyDesk (formerly win-ssh-gui): Lightweight native Windows GUI automation (local or over SSH)")
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
-    parser.add_argument("--local", dest="local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH; or set WIN_SSH_GUI_LOCAL=1)")
-    parser.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding WIN_SSH_GUI_LOCAL=1 or config")
-    parser.add_argument("--auto-init", dest="auto_init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call (or set WIN_SSH_GUI_AUTO_INIT=1)")
-    parser.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding WIN_SSH_GUI_AUTO_INIT=1 or config")
+    parser.add_argument("--local", dest="local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH; or set SKYDESK_LOCAL=1 / WIN_SSH_GUI_LOCAL=1)")
+    parser.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding SKYDESK_LOCAL / WIN_SSH_GUI_LOCAL=1 or config")
+    parser.add_argument("--auto-init", dest="auto_init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call (or set SKYDESK_AUTO_INIT=1 / WIN_SSH_GUI_AUTO_INIT=1)")
+    parser.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding SKYDESK_AUTO_INIT / WIN_SSH_GUI_AUTO_INIT=1 or config")
     parser.add_argument("--local-dir", default="", help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
     parser.add_argument("--token-file", default="", help="Explicit local token file path in --local mode")
-    parser.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (or set WIN_SSH_GUI_ALLOW_V1_FALLBACK=1)")
-    parser.add_argument("--human", choices=HUMAN_PROFILES, default="", help="Optional experimental human-like input pacing (off|subtle|natural|casual; or set WIN_SSH_GUI_HUMAN)")
+    parser.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (or set SKYDESK_ALLOW_V1_FALLBACK=1 / WIN_SSH_GUI_ALLOW_V1_FALLBACK=1)")
+    parser.add_argument("--human", choices=HUMAN_PROFILES, default="", help="Optional experimental human-like input pacing (off|subtle|natural|casual; or set SKYDESK_HUMAN / WIN_SSH_GUI_HUMAN)")
     parser.add_argument("--human-seed", type=int, default=None, help="Optional integer seed for deterministic human-like motion testing")
-    parser.add_argument("--config", default="", help="Path to JSON config (default ~/.config/win-ssh-gui/config.json)")
+    parser.add_argument("--config", default="", help="Path to JSON config (default ~/.config/skydesk/config.json, fallback ~/.config/win-ssh-gui/config.json)")
     parser.add_argument("--host", default="", help="SSH target, e.g. user@127.0.0.1")
     parser.add_argument("--ssh-port", default="", help="SSH port (default 22)")
     parser.add_argument("--key", default="", help="SSH private key path")

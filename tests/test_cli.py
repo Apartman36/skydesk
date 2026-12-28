@@ -853,7 +853,7 @@ class TestCliV20(unittest.TestCase):
         with redirect_stdout(buf_ssh):
             rc_ssh = self.cli.cmd_mcp_config(cfg_ssh, "codex")
         self.assertEqual(rc_ssh, 0)
-        self.assertIn("[mcp_servers.win-ssh-gui]", buf_ssh.getvalue())
+        self.assertIn("[mcp_servers.skydesk]", buf_ssh.getvalue())
         self.assertNotIn("--local", buf_ssh.getvalue())
 
     def test_click_uia_legacy_fallback_prefers_exact_non_text_over_text(self):
@@ -1231,14 +1231,14 @@ class TestCliV20(unittest.TestCase):
 
         cfg_local = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=18799)
         data_local = self.cli.build_mcp_config_data(cfg_local)
-        args_local = data_local["clients"]["claude"]["config"]["mcpServers"]["win-ssh-gui"]["args"]
-        self.assertEqual(args_local, ["--from", "win-ssh-gui", "win-ssh-gui-mcp", "--local", "--auto-init"])
+        args_local = data_local["clients"]["claude"]["config"]["mcpServers"]["skydesk"]["args"]
+        self.assertEqual(args_local, ["--from", "skydesk", "skydesk-mcp", "--local", "--auto-init"])
         self.assertNotIn("git+https://", json.dumps(data_local))
 
         cfg_ssh = self.cli.load_default_config("/nonexistent/config.json", local=False, gui_port=18799)
         data_ssh = self.cli.build_mcp_config_data(cfg_ssh)
-        args_ssh = data_ssh["clients"]["claude"]["config"]["mcpServers"]["win-ssh-gui"]["args"]
-        self.assertEqual(args_ssh, ["--from", "win-ssh-gui", "win-ssh-gui-mcp"])
+        args_ssh = data_ssh["clients"]["claude"]["config"]["mcpServers"]["skydesk"]["args"]
+        self.assertEqual(args_ssh, ["--from", "skydesk", "skydesk-mcp"])
         self.assertNotIn("--auto-init", args_ssh)
 
         cfg_ai = self.cli.load_default_config("/nonexistent/config.json", local=True, auto_init=True)
@@ -1572,8 +1572,8 @@ class TestCliV20(unittest.TestCase):
         # mcp-config propagates non-off --human
         cfg_h = self.cli.load_default_config("/nonexistent/config.json", local=True, human="natural")
         mcfg = self.cli.build_mcp_config_data(cfg_h)
-        self.assertIn("--human", mcfg["clients"]["claude"]["config"]["mcpServers"]["win-ssh-gui"]["args"])
-        self.assertIn("natural", mcfg["clients"]["claude"]["config"]["mcpServers"]["win-ssh-gui"]["args"])
+        self.assertIn("--human", mcfg["clients"]["claude"]["config"]["mcpServers"]["skydesk"]["args"])
+        self.assertIn("natural", mcfg["clients"]["claude"]["config"]["mcpServers"]["skydesk"]["args"])
 
     def test_human_timeout_math_scales_actions_and_batches(self):
         # Fast mode ('off') matches existing exact behavior
@@ -1908,6 +1908,58 @@ class TestCliV20(unittest.TestCase):
         self.assertTrue(r_leg_ann["ok"])
         self.assertEqual(leg_calls[-1]["action"], "click")
         self.assertEqual(leg_calls[-1]["annotate_max"], 64)
+
+    def test_skydesk_env_vars_precedence_and_config_fallback(self):
+        # SKYDESK_* works standalone and takes precedence over legacy WIN_SSH_GUI_*
+        clean_keys = {k: "" for k in os.environ if k.startswith(("SKYDESK_", "WIN_SSH_GUI_"))}
+        with mock.patch.dict(os.environ, {
+            **clean_keys,
+            "SKYDESK_LOCAL": "1",
+            "SKYDESK_AUTO_INIT": "1",
+            "SKYDESK_PORT": "18842",
+            "SKYDESK_HUMAN": "natural",
+            "WIN_SSH_GUI_LOCAL": "0",
+            "WIN_SSH_GUI_PORT": "18899",
+            "WIN_SSH_GUI_HUMAN": "subtle",
+            "WIN_SSH_GUI_HOST": "legacy@host",
+        }, clear=False):
+            cfg = self.cli.load_default_config("/nonexistent/config.json")
+            self.assertTrue(cfg["local"])
+            self.assertTrue(cfg["auto_init"])
+            self.assertEqual(cfg["gui_port"], 18842)
+            self.assertEqual(cfg["human"], "natural")
+            self.assertEqual(cfg["host"], "legacy@host")
+
+        # SKYDESK_LOCAL="0" explicitly overrides WIN_SSH_GUI_LOCAL="1"
+        with mock.patch.dict(os.environ, {
+            **clean_keys,
+            "SKYDESK_LOCAL": "0",
+            "WIN_SSH_GUI_LOCAL": "1",
+            "SKYDESK_HOST": "sky@host",
+        }, clear=False):
+            cfg2 = self.cli.load_default_config("/nonexistent/config.json")
+            self.assertFalse(cfg2["local"])
+            self.assertEqual(cfg2["host"], "sky@host")
+
+        # ~/.config/skydesk/config.json takes precedence over ~/.config/win-ssh-gui/config.json with fallback
+        with tempfile.TemporaryDirectory() as td:
+            sky_p = Path(td) / "skydesk" / "config.json"
+            leg_p = Path(td) / "win-ssh-gui" / "config.json"
+            leg_p.parent.mkdir(parents=True, exist_ok=True)
+            leg_p.write_text(json.dumps({"host": "leg@box", "gui_port": 18811}), encoding="utf-8")
+            with mock.patch.object(self.cli, "SKYDESK_CONFIG_PATH", sky_p), \
+                 mock.patch.object(self.cli, "LEGACY_CONFIG_PATH", leg_p), \
+                 mock.patch.object(self.cli, "DEFAULT_CONFIG_PATH", leg_p), \
+                 mock.patch.dict(os.environ, clean_keys, clear=False):
+                self.assertEqual(self.cli.resolve_default_config_path(), leg_p)
+                cfg_leg = self.cli.load_default_config("")
+                self.assertEqual(cfg_leg["host"], "leg@box")
+                sky_p.parent.mkdir(parents=True, exist_ok=True)
+                sky_p.write_text(json.dumps({"host": "sky@box", "gui_port": 18822}), encoding="utf-8")
+                self.assertEqual(self.cli.resolve_default_config_path(), sky_p)
+                cfg_sky = self.cli.load_default_config("")
+                self.assertEqual(cfg_sky["host"], "sky@box")
+                self.assertEqual(cfg_sky["gui_port"], 18822)
 
 
 if __name__ == "__main__":
