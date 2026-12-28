@@ -10,8 +10,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0F172A.svg" alt="License: MIT"></a>
 </p>
 
-**SkyDesk** is an open-source `112.5 KB` (`115,200 B`) Windows desktop automation bridge (MCP + CLI) built as a model-agnostic alternative to OpenAI Skydive for any cloud or local LLM/VLM.
-Zero third-party pip dependencies, compiled locally with built-in Windows `csc.exe`, running locally over loopback TCP, over OpenSSH (bypassing Session 0 isolation), or across parallel multi-host SSH fleets with opt-in human-like input.
+**SkyDesk** is an open-source `180 KB` native Windows desktop automation bridge (MCP + CLI + Windows 11 Fluent 2 Acrylic Tray GUI) built as a model-agnostic alternative to OpenAI Skydive for any cloud or local LLM/VLM.
+Zero third-party pip dependencies, compiled locally with built-in Windows `csc.exe`, running locally over loopback TCP, over OpenSSH (bypassing Session 0 isolation — macOS and Linux supported as SSH/MCP control clients), or across parallel multi-host SSH fleets with opt-in human-like input.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Apartman36/skydesk/main/docs/assets/skydesk-v51-demo.gif" alt="SkyDesk v5.1.0 Fluent 2 Glass Tray GUI live demo: Dark/Light theme, Watch-Only safety, Connect setup, and Motion preview" width="88%">
+</p>
 
 ## Quick Start
 
@@ -46,7 +50,8 @@ JSON config for Cursor, Antigravity (`~/.gemini/config/mcp_config.json` / `%USER
 
 ## Key Features
 
-- **Parallel Multi-Host SSH Fleet (`--targets`):** Drive multiple Windows desktops or VMs concurrently from one MCP process with per-target FIFO locks, isolated caches, and native OpenSSH Session 0 bypass.
+- **Native Fluent 2 Glass Tray GUI (`--tray`):** `180 KB` total binary (still 111x smaller than DeskDive) with Dark/Light Acrylic glass, unified `Control | Watch only | Stop` safety switcher, live latency sparkline, 1-click MCP config (`--human` motion & `core/realtime/full`), interactive GDI+ motion preview (`?`), and `WDA_EXCLUDEFROMCAPTURE` invisibility to agent screenshots.
+- **Parallel Multi-Host SSH Fleet (`--targets`):** Drive multiple Windows desktops or VMs concurrently from one MCP process with per-target FIFO locks, isolated caches, and native OpenSSH Session 0 bypass (macOS and Linux supported as SSH/MCP control clients).
 - **Biomechanical Human-Like Input (`--human`):** Opt-in `subtle`/`natural`/`casual` profiles (default `off`) with Sigma-Lognormal pointer velocity, Meyer submovements, 8-12 Hz OU tremor, and per-key QWERTY cadence for canvas strokes, hover menus, and natural demos.
 - **Realtime MCP Profile + UIA Cache:** 6-tool `--profile realtime` (`~1,756` tokens), sticky `--region` ROI, `--if-changed-from auto`, 4x BGR `diff_bbox`, and `6.4 ms` cached `CUIAutomation8` queries (`--profile core` `~1,972` tok, `full` `~3,829` tok).
 - **Native COM Patterns + Non-Latin Hotkeys:** Direct `Invoke`/`Toggle`/`ExpandCollapse`/`SelectionItem` patterns, deep Chrome/Electron `RootWebArea` traversal, `redact_passwords`, and automatic EN-US layout switching (`ensure_en_layout`) so `Ctrl+C`/`Ctrl+V`/`Ctrl+S` never break on RU/non-Latin layouts.

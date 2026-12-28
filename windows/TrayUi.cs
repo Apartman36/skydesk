@@ -1101,8 +1101,9 @@ namespace WinSshGui
             else if (id == 2) TogglePauseFromTray();
             else if (id == 3)
             {
+                bool wantRo = Program.IsUiPaused || !Program.IsUiReadOnly;
+                if (Program.IsUiReadOnly != wantRo) Program.SetUiReadOnly(wantRo);
                 if (Program.IsUiPaused) Program.SetUiPaused(false, false);
-                Program.SetUiReadOnly(!Program.IsUiReadOnly);
                 SyncVisualState();
                 if (_panel != null && !_panel.IsDisposed) _panel.RefreshImmediate();
             }
@@ -1111,7 +1112,7 @@ namespace WinSshGui
 
         private void OnMenuOpening(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            _miPause.Text = Program.IsUiPaused ? "Resume Control" : "Stop Agent";
+            _miPause.Text = Program.IsUiPaused ? (Program.IsUiReadOnly ? "Resume Watch-Only" : "Resume Control") : "Stop Agent";
             _miReadOnly.Checked = !Program.IsUiPaused && Program.IsUiReadOnly;
             _miCopy.Text = "Copy MCP Config (" + SelectedProfile + ")";
             _miStatus.Text = "127.0.0.1:" + _port + " | " + TrayUi.GetStateLabel(TrayUi.GetVisualState());
@@ -1519,8 +1520,9 @@ namespace WinSshGui
             if (!e.Control && !e.Alt && e.KeyCode == Keys.R)
             {
                 e.Handled = true;
+                bool wantRo = Program.IsUiPaused || !Program.IsUiReadOnly;
+                if (Program.IsUiReadOnly != wantRo) Program.SetUiReadOnly(wantRo);
                 if (Program.IsUiPaused) Program.SetUiPaused(false, false);
-                Program.SetUiReadOnly(!Program.IsUiReadOnly);
                 _ctx.SyncVisualState();
                 RefreshImmediate();
                 return;
@@ -1947,8 +1949,8 @@ namespace WinSshGui
             {
                 int m = hit - HIT_MODE_BASE;
                 bool wantPause = (m == 2), wantRo = (m == 1);
-                if (Program.IsUiPaused != wantPause) Program.SetUiPaused(wantPause, false);
                 if (!wantPause && Program.IsUiReadOnly != wantRo) Program.SetUiReadOnly(wantRo);
+                if (Program.IsUiPaused != wantPause) Program.SetUiPaused(wantPause, false);
                 _ctx.SyncVisualState(); RefreshImmediate(); return;
             }
             if (hit >= HIT_PROF_BASE && hit < HIT_PROF_BASE + 3) { _ctx.SelectedProfile = McpConfigBuilder.Profiles[hit - HIT_PROF_BASE]; _fbUntil[0] = 0L; return; }

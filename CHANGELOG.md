@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.1.0] - 2026-12-28
+Native Windows 11 Fluent 2 Acrylic System Tray GUI & Control Panel + Cross-Platform macOS/Linux Hardening (**`184,320` bytes / `180.0 KB`** single C# `.exe` compiled from 8 modular `windows/*.cs` files via built-in `csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, `0` third-party pip deps, **`0` Windows Defender threats**, **`25.1 MB` idle Private RAM**, **`212/212`** unit + static C# audit tests PASS):
+
+- **Native Windows 11 Fluent 2 Acrylic System Tray GUI (`windows/TrayUi.cs`, `--tray` / `--no-tray`):**
+  - Frameless native Windows 11 rounded flyout (`DWMWA_WINDOW_CORNER_PREFERENCE`, `DWMWA_SYSTEMBACKDROP_TYPE` Acrylic/Mica via 32bpp premultiplied `DibSurface`, `ntdll!RtlGetVersion` build detection, automatic Windows 10 rounded fallback) with automatic system theme detection (`AppsUseLightTheme`) and 1-click **Dark / Light** theme switching.
+  - Invisible to agent screenshots by default (`WDA_EXCLUDEFROMCAPTURE`, `0x11`, zero WinForms `ToolTip` HWNDs — dynamic hint bar drawn directly on `DibSurface`).
+  - **Unified Safety Mode Switcher (`Control | Watch only | Stop`)**: honest 4-state status pill (`Ready`, `Working`, `Watch only`, `Paused`), fail-closed in-flight `Read-Only` abort (`CheckMutatingAllowed()`), tray middle-click instant Pause/Resume, and keyboard shortcuts (`Ctrl+1/2`, `P`, `R`, `?`, `Esc`).
+  - **`Overview` Tab:** concise human summary (`actions`, `views`, `blocked`), borderless real-time Latency Sparkline (or 3-step First Run onboarding card), and human-readable `Run History` with Copy/Clear.
+  - **`Connect` Tab:** guided 4-step setup (`1. App` for Claude Code / Codex CLI / Claude Desktop / Cursor / Windsurf / Antigravity, `2. Tool set` `core | realtime | full`, `3. Motion` `off | subtle | natural | casual` emitting `--human`, `4. Config` with native `SHOpenFolderAndSelectItems` folder reveal and `uvx` PATH check), live connection status, `PrivateUsage` RAM display, and 1-click `Copy diagnostics`.
+  - **Built-in `?` Modes & Help Overlay:** interactive procedural GDI+ cursor-trajectory and typing-speed preview (`off / subtle / natural / casual`) with zero idle timer overhead.
+  - **Tray Lifecycle & Multi-Monitor Hardening:** `TaskbarCreated` icon recovery after `explorer.exe` restart, `ShowInTaskbar = false` flyout behavior, atomic `WM_DPICHANGED` + 175%/200% DPI work-area clamping, `Application.ThreadException` guard, single-instance `AllowSetForegroundWindow`, auto-open panel on direct double-click, and `--tray`/`--no-tray` propagation across `--targets` fleets.
+- **Cross-Platform macOS & Linux SSH Client Compatibility (`cli/win-ssh-gui`, `win_ssh_gui/mcp/targets.py`, `win_ssh_gui/recipes.py`):**
+  - Tightened OpenSSH `ControlPath` budget (`84` bytes expanded) with `/tmp` fallback to fit macOS `UNIX_PATH_MAX` (`104` bytes) under long `/var/folders/...` `TMPDIR` paths.
+  - Allowed macOS system symlink roots (`/tmp -> /private/tmp`, `/var -> /private/var`) in safe ancestor checks while keeping user symlinks blocked, and added OS-aware `claude_desktop` config paths for `darwin`, `linux`, and `win32`.
+
 ## [5.0.0] - 2026-12-28
 Major rebranding (`win-ssh-gui -> SkyDesk`), reliability, realtime-loop, RAM-diet, and biomechanical input release (**`115,200` bytes / `112.5 KB`** single C# `.exe` compiled from 7 modular `windows/*.cs` files via built-in `csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, `0` third-party pip deps, **`0` Windows Defender threats** on `MpCmdRun -ScanType 3` sig `1.467.201.0`, **`23.70 MB` idle WS / `87.20 MB` peak WS / `53.26 MB` peak Private / `98.98 MB` OS peak WS** verified live on Windows 11, **`203/203`** unit + static C# audit tests PASS):
 
