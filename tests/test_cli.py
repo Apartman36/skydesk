@@ -2145,27 +2145,28 @@ class TestCliV20(unittest.TestCase):
             self.assertTrue(any(o.startswith("ControlPath=") for o in opts))
 
         # 2. macOS (darwin): /tmp -> /private/tmp OS symlink is allowed in ancestor check, while user symlinks inside /tmp are blocked
-        from win_ssh_gui.mcp import targets as mcp_targets
-        from win_ssh_gui import recipes as wsg_recipes
+        if os.name != "nt":
+            from win_ssh_gui.mcp import targets as mcp_targets
+            from win_ssh_gui import recipes as wsg_recipes
 
-        def fake_is_symlink_mac(p):
-            s = str(p)
-            return s in ("/tmp", "/var", "/tmp/evil_link")
+            def fake_is_symlink_mac(p):
+                s = str(p)
+                return s in ("/tmp", "/var", "/tmp/evil_link")
 
-        with mock.patch.object(sys, "platform", "darwin"), \
-             mock.patch.object(tempfile, "gettempdir", return_value=mac_tmpdir):
-            with mock.patch.object(self.cli, "_is_reparse_or_symlink", side_effect=fake_is_symlink_mac):
-                self.cli._ensure_path_no_reparse_points(Path("/tmp/skydesk-shot.jpg"))
-                with self.assertRaises(RuntimeError):
-                    self.cli._ensure_path_no_reparse_points(Path("/tmp/evil_link/shot.jpg"))
-            with mock.patch.object(mcp_targets, "_is_reparse_or_symlink", side_effect=fake_is_symlink_mac):
-                mcp_targets._check_path_ancestors_no_symlinks(Path("/tmp/targets.json"), "targets")
-                with self.assertRaises(ValueError):
-                    mcp_targets._check_path_ancestors_no_symlinks(Path("/tmp/evil_link/targets.json"), "targets")
-            with mock.patch.object(wsg_recipes, "_is_reparse_or_symlink", side_effect=fake_is_symlink_mac):
-                wsg_recipes._check_dir_no_symlinks(Path("/tmp/recipes"))
-                with self.assertRaises(wsg_recipes.RecipeError):
-                    wsg_recipes._check_dir_no_symlinks(Path("/tmp/evil_link/recipes"))
+            with mock.patch.object(sys, "platform", "darwin"), \
+                 mock.patch.object(tempfile, "gettempdir", return_value=mac_tmpdir):
+                with mock.patch.object(self.cli, "_is_reparse_or_symlink", side_effect=fake_is_symlink_mac):
+                    self.cli._ensure_path_no_reparse_points(Path("/tmp/skydesk-shot.jpg"))
+                    with self.assertRaises(RuntimeError):
+                        self.cli._ensure_path_no_reparse_points(Path("/tmp/evil_link/shot.jpg"))
+                with mock.patch.object(mcp_targets, "_is_reparse_or_symlink", side_effect=fake_is_symlink_mac):
+                    mcp_targets._check_path_ancestors_no_symlinks(Path("/tmp/targets.json"), "targets")
+                    with self.assertRaises(ValueError):
+                        mcp_targets._check_path_ancestors_no_symlinks(Path("/tmp/evil_link/targets.json"), "targets")
+                with mock.patch.object(wsg_recipes, "_is_reparse_or_symlink", side_effect=fake_is_symlink_mac):
+                    wsg_recipes._check_dir_no_symlinks(Path("/tmp/recipes"))
+                    with self.assertRaises(wsg_recipes.RecipeError):
+                        wsg_recipes._check_dir_no_symlinks(Path("/tmp/evil_link/recipes"))
 
         # 3. Platform-accurate claude_desktop config_path in mcp-config (darwin vs linux vs windows local)
         cfg_ssh = self.cli.load_default_config("/nonexistent/cfg.json", local=False, host="user@winbox")
