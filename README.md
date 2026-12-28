@@ -1,12 +1,12 @@
 <!-- mcp-name: io.github.Apartman36/skydesk -->
 
 <p align="center">
-  <img src="docs/assets/skydesk-banner.png" alt="SkyDesk: Open-source Windows alternative to OpenAI Skydive for any LLM" width="100%">
+  <img src="https://raw.githubusercontent.com/Apartman36/skydesk/main/docs/assets/skydesk-banner.png" alt="SkyDesk: Open-source Windows alternative to OpenAI Skydive for any LLM" width="100%">
 </p>
 
 <p align="center">
   <a href="https://github.com/Apartman36/skydesk/actions/workflows/ci.yml"><img src="https://github.com/Apartman36/skydesk/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://pypi.org/project/skydesk/"><img src="https://img.shields.io/pypi/v/skydesk?color=0EA5E9" alt="PyPI"></a>
+  <a href="https://pypi.org/project/skydesk/"><img src="https://img.shields.io/pypi/v/skydesk?color=0EA5E9&v=5" alt="PyPI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0F172A.svg" alt="License: MIT"></a>
 </p>
 
@@ -69,9 +69,9 @@ Where competitors beat SkyDesk:
 - **DeskDive v0.5.2** starts faster on local Windows (`39.6 ms` vs `52.6 ms`) and holds less idle RAM (`16.1 / 5.1 MB` vs `23.7 / 19.1 MB`) because native Rust has no `.NET` CLR baseline (under active 1440p screenshot + UIA burst, SkyDesk's streaming DIB/BGR RAM diet uses **-29.7% less Peak WS** and **-58.3% less Peak Private** than DeskDive).
 - **Windows-MCP 0.9.1** tied SkyDesk at `7/9` overall and finished `T4` Chrome form faster on `gpt-6.1-terra` (`21.4s` / 8 calls vs `24.8s` / 14 calls) thanks to numbered DOM labels.
 
-![Head-to-Head Benchmark: SkyDesk v5.0.0 vs DeskDive v0.5.2 vs Windows-MCP 0.9.1](docs/assets/chart-v5-vs-deskdive-windowsmcp.png)
+![Head-to-Head Benchmark: SkyDesk v5.0.0 vs DeskDive v0.5.2 vs Windows-MCP 0.9.1](https://raw.githubusercontent.com/Apartman36/skydesk/main/docs/assets/chart-v5-vs-deskdive-windowsmcp.png)
 
-![Transport Latency and Memory: v4.0.0 vs v5.0.0 SSH and Local Windows](docs/assets/chart-v4-vs-v5-transport.png)
+![Transport Latency and Memory: v4.0.0 vs v5.0.0 SSH and Local Windows](https://raw.githubusercontent.com/Apartman36/skydesk/main/docs/assets/chart-v4-vs-v5-transport.png)
 
 In an extended 13-model Arena (4 Gemini Antigravity models, 3 GPT-6 Codex models, and 6 local GGUF VLMs, 78 live task runs), all 7 cloud models scored `3/3` (`21/21`, `100%`) on `v5.0.0`, while Antigravity token usage dropped `-15.8%` and local VLM wall time dropped `-11.6%`.
 
