@@ -114,6 +114,7 @@ In an extended 13-model Arena (4 Gemini Antigravity models, 3 GPT-6 Codex models
 - [`docs/SECURITY.md`](docs/SECURITY.md) : threat model, NTFS ACLs, v2 HMAC, and UIPI boundaries
 - [`docs/HUMAN_INPUT.md`](docs/HUMAN_INPUT.md) : biomechanical input model and limits
 - [`SKILL.md`](SKILL.md) / [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- [Glama MCP Server Directory](https://glama.ai/mcp/servers/Apartman36/skydesk)
 
 ## Security
 
