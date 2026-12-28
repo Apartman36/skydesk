@@ -1033,10 +1033,10 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIsNotNone(m_uni)
         self.assertIn("CheckHardwareKillSwitch();", m_uni.group(0))
 
-        # 7. CI binary cap updated to 165000 with /warn:4 /warnaserror /optimize preserved
+        # 7. CI binary cap updated to 172000 with /warn:4 /warnaserror /optimize preserved
         ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("/warn:4 /warnaserror /optimize", ci_src)
-        self.assertIn("165000", ci_src)
+        self.assertIn("172000", ci_src)
         self.assertIn("--profile\", \"realtime\"", ci_src)
 
         # 8. Docs use .gemini/config/mcp_config.json (never wrong antigravity-cli path)
@@ -1247,7 +1247,7 @@ class TestCSharpV20Audit(unittest.TestCase):
             self.assertIn(pinv, win_src, f"Missing P/Invoke {pinv!r} in WindowManager.cs")
         self.assertIn('"TrayUi.cs"', setup_src)
         self.assertIn("win_ssh_gui/data/windows/TrayUi.cs", ci_src)
-        self.assertIn("165000", ci_src)
+        self.assertIn("172000", ci_src)
 
         # 9. Wave 3 audit hardening invariants (P0-1, P1-1..P1-5, P2-1..P2-6)
         uia_src = self.cs_files["UiaTree.cs"]
@@ -1357,6 +1357,62 @@ class TestCSharpV20Audit(unittest.TestCase):
         ):
             with self.subTest(fluent_tok=tok):
                 self.assertIn(tok, tray_src)
+
+    def test_v510_two_tab_layout_and_telemetry_invariants(self):
+        tray_src = self.cs_files["TrayUi.cs"]
+
+        # 1. Lock-free run burst grouping (>= 15s idle gap) & stats counters in ActionLogRing (zero secrets)
+        for tok in (
+            "public readonly int RunId;",
+            "RUN_GAP_MS = 15000L",
+            "NextRunId(",
+            "Interlocked.CompareExchange(ref _runState",
+            "GetStats(out long actions, out long clicks, out long keys, out long avgMs, out int runCount)",
+            "IsMetaAction(",
+            "StartUtcTicks",
+            'safeAct == "click" || safeAct == "click_uia" || safeAct == "drag" || safeAct == "scroll"',
+            'safeAct == "key" || safeAct == "type"',
+        ):
+            with self.subTest(ring_tok=tok):
+                self.assertIn(tok, tray_src)
+
+        # 2. 2-tab switcher (Overview default | Connect), Session Stats, Latency Sparkline, Run History, Bridge Details
+        for tok in (
+            "HIT_TAB_0",
+            "HIT_TAB_1",
+            "SPARK_MAX_POINTS = 24",
+            "DrawTabSwitcher(",
+            '"Overview"',
+            '"Connect"',
+            "DrawSessionStats(",
+            '"Session Stats"',
+            '"Actions", "Clicks", "Keys", "Avg Speed"',
+            "DrawLatencySparkline(",
+            '"Waiting for agent activity..."',
+            "LinearGradientBrush",
+            "DrawRunHistoryCard(",
+            '"Run History"',
+            "DrawMcpConfigCard(",
+            "DrawBridgeDetails(",
+            '"Bridge Details"',
+            '"Endpoint", "PID", "RAM", "Privilege", "Session"',
+            '"Non-Elevated"',
+            '"Elevated"',
+            '"Desktop"',
+            "RefreshUptime(",
+        ):
+            with self.subTest(tab_tok=tok):
+                self.assertIn(tok, tray_src)
+
+        # 3. HitTest isolates Overview vs Connect controls so hidden tab regions cannot be clicked
+        m_hit = re.search(r"private int HitTest\(Point pt\)\s*\{.*?\n        \}", tray_src, re.DOTALL)
+        self.assertIsNotNone(m_hit, "HitTest method not found")
+        hit_body = m_hit.group(0)
+        self.assertIn("if (_activeTab == 0)", hit_body)
+        self.assertIn("HIT_TAB_0", hit_body)
+        self.assertIn("HIT_TAB_1", hit_body)
+        self.assertIn("HIT_PAUSE", hit_body)
+        self.assertIn("HIT_COPY_MCP", hit_body)
 
 
 if __name__ == "__main__":
