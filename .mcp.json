@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "skydesk": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "skydesk",
+        "skydesk-mcp",
+        "--local",
+        "--auto-init"
+      ]
+    }
+  }
+}

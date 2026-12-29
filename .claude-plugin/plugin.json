@@ -1,0 +1,22 @@
+{
+  "name": "skydesk",
+  "version": "5.2.1",
+  "description": "Native 222 KB Windows 10/11 Computer Use MCP driver (local loopback + OpenSSH fleet, 0 pip deps, kill-switch).",
+  "author": {
+    "name": "Antonii Sarychev",
+    "url": "https://github.com/Apartman36"
+  },
+  "homepage": "https://apartman36.github.io/sarychev-web/en/work/skydesk/",
+  "repository": "https://github.com/Apartman36/skydesk",
+  "license": "MIT",
+  "keywords": [
+    "windows",
+    "computer-use",
+    "mcp",
+    "ui-automation",
+    "ssh",
+    "desktop-automation"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}
