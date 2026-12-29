@@ -1,4 +1,4 @@
-"""Static audit of modular windows/*.cs for v5.2.0 features, packaging & C# 5 compatibility."""
+"""Static audit of modular windows/*.cs for v5.2.1 security hardening, 2-profile tray UI, packaging & C# 5 compatibility."""
 import json
 import os
 import py_compile
@@ -59,18 +59,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_schemas = (REPO_ROOT / "win_ssh_gui" / "mcp" / "schemas.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "5.2.0"', pyproject)
-        self.assertIn('__version__ = "5.2.0"', pkg_init)
-        self.assertIn('VERSION = "5.2.0"', cli_src)
-        self.assertIn('VERSION = "5.2.0"', mcp_schemas)
-        self.assertIn('private const string VERSION = "5.2.0";', self.src)
+        self.assertIn('version = "5.2.1"', pyproject)
+        self.assertIn('__version__ = "5.2.1"', pkg_init)
+        self.assertIn('VERSION = "5.2.1"', cli_src)
+        self.assertIn('VERSION = "5.2.1"', mcp_schemas)
+        self.assertIn('private const string VERSION = "5.2.1";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/*.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "5.2.0";',
+            'private const string VERSION = "5.2.1";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -551,7 +551,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
         self.assertEqual(srv["name"], "io.github.Apartman36/skydesk")
         self.assertEqual(srv["title"], "SkyDesk")
-        self.assertEqual(srv["version"], "5.2.0")
+        self.assertEqual(srv["version"], "5.2.1")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
         self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/skydesk", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
@@ -560,7 +560,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
         self.assertEqual(pkg["identifier"], "skydesk")
-        self.assertEqual(pkg["version"], "5.2.0")
+        self.assertEqual(pkg["version"], "5.2.1")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 
@@ -1042,7 +1042,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         ci_src = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("/warn:4 /warnaserror /optimize", ci_src)
         self.assertIn("262144", ci_src)
-        self.assertIn("--profile\", \"realtime\"", ci_src)
+        self.assertIn('"realtime"', ci_src)
 
         # 8. Docs use .gemini/config/mcp_config.json (never wrong antigravity-cli path)
         for doc_rel in ("README.md", "SKILL.md", "CHANGELOG.md", "cli/win-ssh-gui"):
@@ -1118,7 +1118,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         for tok in (
             'name = "skydesk"',
-            'version = "5.2.0"',
+            'version = "5.2.1"',
             'Homepage = "https://github.com/Apartman36/skydesk"',
             'Repository = "https://github.com/Apartman36/skydesk"',
             'skydesk = "win_ssh_gui.entry:run_cli"',
@@ -1540,15 +1540,103 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("Win32.LaunchProcess(", launch_body)
         self.assertIn("AttachPostAction(req, resp, batchDepth);", launch_body)
 
-        # 2. CI enforces 256 KB cap, Python 3.11-3.13 matrix, and macOS unit test job
+        # 2. CI enforces 256 KB cap, Python 3.11-3.13 matrix, macOS unit test job, 2 clean profiles + aliases + Codex server/discover -32601
         self.assertIn("262144", ci_src)
         self.assertIn("'3.13'", ci_src)
         self.assertIn("macos-latest", ci_src)
-        self.assertIn("--profile\", \"frontier\"", ci_src)
-        self.assertIn("--profile\", \"local-sgr\"", ci_src)
+        self.assertIn('"--profile", "full"', ci_src)
+        self.assertIn('"--allow-launch"', ci_src)
+        self.assertIn('"server/discover"', ci_src)
+        for alias in ('"core"', '"frontier"', '"local-sgr"', '"realtime"'):
+            self.assertIn(alias, ci_src)
 
         # 3. Settings Auto-start label fits cleanly in 276px box without truncation
         self.assertIn('Starts on AI connect (use skydesk init)', self.cs_files["TrayUi.cs"])
+
+    def test_v521_security_selfpid_unc_lolbins_takeover_and_tray_toolset_invariants(self):
+        win_src = self.cs_files["WindowManager.cs"]
+        prog_src = self.cs_files["Program.cs"]
+        tray_src = self.cs_files["TrayUi.cs"]
+
+        # 1. Hard-block UNC paths & 13 LOLBins (with and without .exe) in WindowManager.cs before any FS lookup
+        for tok in (
+            "BlockedLaunchLolBins",
+            "IsUncPath(",
+            "ExtractExeBasename(",
+            "CheckLaunchPolicy(",
+            '"launch_blocked"',
+            "UNC paths are blocked in launch",
+            "UNC paths are blocked in working_dir",
+        ):
+            with self.subTest(launch_policy=tok):
+                self.assertIn(tok, win_src)
+        for lolbin in (
+            "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+            "cmd", "cmd.exe", "mshta", "mshta.exe",
+            "wscript", "wscript.exe", "cscript", "cscript.exe",
+            "regsvr32", "regsvr32.exe", "rundll32", "rundll32.exe",
+            "certutil", "certutil.exe", "bitsadmin", "bitsadmin.exe",
+            "msiexec", "msiexec.exe", "schtasks", "schtasks.exe",
+            "wmic", "wmic.exe",
+        ):
+            with self.subTest(lolbin=lolbin):
+                self.assertIn(f'"{lolbin}"', win_src)
+
+        # 2. Block SelfPid in CheckTargetWindowAccess & focus + filter SelfPid out of EnumerateTopLevelWindows
+        for tok in (
+            "if (pid != 0u && pid == unchecked((uint)Program.SelfPid))",
+            '"target_self_blocked"',
+            "if (pid == unchecked((uint)Program.SelfPid)) return true;",
+            "if (pid != unchecked((uint)Program.SelfPid))",
+        ):
+            with self.subTest(selfpid=tok):
+                self.assertIn(tok, win_src)
+        self.assertIn("targetWin.Pid == unchecked((uint)CurPid)", prog_src)
+        self.assertIn('"target_self_blocked"', prog_src)
+
+        # 3. Mouse Takeover Latch: 15.0s armed window + separate _mutatingInFlightOps so read-only ops never disarm
+        for tok in (
+            "TAKEOVER_WINDOW_TICKS = 15000L",
+            "_mutatingInFlightOps",
+            "MutatingInFlightOps",
+            'act == "launch"',
+            'case "launch": return !string.IsNullOrEmpty(e.Detail) ? ("launch " + e.Detail) : "Launch app";',
+            'err == "target_self_blocked"',
+            'err == "launch_blocked"',
+            'case "target_self_blocked": return "Blocked: own panel";',
+            'case "launch_blocked": return "Blocked: launch policy";',
+        ):
+            with self.subTest(takeover_or_launch=tok):
+                self.assertIn(tok, tray_src)
+        self.assertIn('action == "launch"', prog_src)
+        self.assertIn("Win32.ExtractExeBasename(", prog_src)
+
+        # 4. Watch only blocks clipboard(mode="get") AND shutdown respects locked / _uiPaused / _uiReadOnly
+        m_ro = re.search(r"private static bool IsReadOnlyBlockedAction\(.*?\n        \}", prog_src, re.DOTALL)
+        self.assertIsNotNone(m_ro, "IsReadOnlyBlockedAction missing in Program.cs")
+        ro_body = m_ro.group(0)
+        self.assertIn('if (action == "shutdown") return true;', ro_body)
+        self.assertNotIn('mode == "get") return false;', ro_body)
+
+        disp_start = prog_src.find("private static Dictionary<string, object> Dispatch(")
+        self.assertGreaterEqual(disp_start, 0, "Dispatch missing in Program.cs")
+        disp_body = prog_src[disp_start:disp_start + 3500]
+        shut_idx = disp_body.find('if (action == "shutdown")')
+        lock_idx = disp_body.find("if (locked &&")
+        pause_idx = disp_body.find('if ((isMutating || action == "shutdown") && _uiPaused)')
+        ro_idx = disp_body.find("if (_uiReadOnly && IsReadOnlyBlockedAction(")
+        self.assertTrue(0 < lock_idx < pause_idx < ro_idx < shut_idx, "shutdown must be gated AFTER locked, _uiPaused, and _uiReadOnly checks")
+
+        # 5. TrayUi.cs 2. Tool set simplified cleanly to Default | Full | Fast (matching CLI & README 100%)
+        for tok in (
+            'public static readonly string[] Profiles = new string[] { "default", "full", "fast" };',
+            'public static readonly string[] ProfileLabels = new string[] { "Default", "Full", "Fast" };',
+            'public string Profile = "default";',
+            'if (profile == "full") { args.Add("--profile"); args.Add("full"); }',
+            'else if (profile == "fast") { args.Add("--fast"); }',
+        ):
+            with self.subTest(tray_profile=tok):
+                self.assertIn(tok, tray_src)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v5.2.0 resilient transport, launch, native tray UI, keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, UIA patterns, stable_frames, batch pace & zero-WPF modular build)."""
+"""Unit tests for cli/win-ssh-gui (v5.2.1 resilient transport, opt-in launch, 2-profile mcp-config, native tray UI, keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, UIA patterns, stable_frames, batch pace & zero-WPF modular build)."""
 import base64
 import hashlib
 import hmac
@@ -137,7 +137,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "5.2.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "5.2.1"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -174,7 +174,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "5.2.0",
+                        "version": "5.2.1",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -207,14 +207,14 @@ class TestCliV20(unittest.TestCase):
         self.cli.close_persistent_connection()
 
     def test_version_is_3_1_0(self):
-        self.assertEqual(self.cli.VERSION, "5.2.0")
+        self.assertEqual(self.cli.VERSION, "5.2.1")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("5.2.0", p.stdout)
+        self.assertIn("5.2.1", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -2035,10 +2035,12 @@ class TestCliV20(unittest.TestCase):
                     self.cli.start_local_listener(cfg_off)
                     self.assertIn("--no-tray", spawned[-1])
 
-        # 4. mcp-config supports --profile (core/realtime/frontier/local-sgr) and full 8-client lineup + aliases
+        # 4. mcp-config v5.2.1: 2 clean profiles (default | full) + --fast + opt-in --allow-launch + silent legacy aliases
         cfg_m = self.cli.load_default_config("/nonexistent/cfg.json", local=True, gui_port=18896)
-        data = self.cli.build_mcp_config_data(cfg_m, profile="core")
-        self.assertEqual(data["profile"], "core")
+        data = self.cli.build_mcp_config_data(cfg_m)
+        self.assertEqual(data["profile"], "default")
+        self.assertIs(data["fast"], False)
+        self.assertIs(data["allow_launch"], False)
         for cli_name in (
             "claude_code", "claude_desktop", "codex", "cursor",
             "lm_studio", "antigravity", "vscode", "devin",
@@ -2046,15 +2048,38 @@ class TestCliV20(unittest.TestCase):
         ):
             self.assertIn(cli_name, data["clients"])
         c_args = data["clients"]["cursor"]["config"]["mcpServers"]["skydesk"]["args"]
-        self.assertIn("--profile", c_args)
-        self.assertIn("core", c_args)
+        self.assertNotIn("--profile", c_args)
+        self.assertNotIn("--fast", c_args)
+        self.assertNotIn("--allow-launch", c_args)
         self.assertIn("--gui-port", c_args)
         self.assertIn("18896", c_args)
         self.assertIn("--scope user", data["clients"]["claude_code"]["cli_command"])
-        for prof in ("frontier", "local-sgr"):
-            d_prof = self.cli.build_mcp_config_data(cfg_m, profile=prof)
-            self.assertEqual(d_prof["profile"], prof)
-            self.assertIn(prof, d_prof["clients"]["lm_studio"]["config"]["mcpServers"]["skydesk"]["args"])
+
+        d_full = self.cli.build_mcp_config_data(cfg_m, profile="full", allow_launch=True)
+        self.assertEqual(d_full["profile"], "full")
+        self.assertIs(d_full["allow_launch"], True)
+        full_args = d_full["clients"]["cursor"]["config"]["mcpServers"]["skydesk"]["args"]
+        self.assertIn("--profile", full_args)
+        self.assertIn("full", full_args)
+        self.assertIn("--allow-launch", full_args)
+
+        d_fast = self.cli.build_mcp_config_data(cfg_m, profile="default", fast=True)
+        self.assertEqual(d_fast["profile"], "default")
+        self.assertIs(d_fast["fast"], True)
+        fast_args = d_fast["clients"]["lm_studio"]["config"]["mcpServers"]["skydesk"]["args"]
+        self.assertNotIn("--profile", fast_args)
+        self.assertIn("--fast", fast_args)
+
+        # Silent legacy aliases normalize cleanly: core/frontier/local-sgr -> default; realtime -> default + --fast
+        for legacy in ("core", "frontier", "local-sgr"):
+            d_leg = self.cli.build_mcp_config_data(cfg_m, profile=legacy)
+            self.assertEqual(d_leg["profile"], "default")
+            self.assertIs(d_leg["fast"], False)
+            self.assertNotIn("--profile", d_leg["clients"]["lm_studio"]["config"]["mcpServers"]["skydesk"]["args"])
+        d_rt = self.cli.build_mcp_config_data(cfg_m, profile="realtime")
+        self.assertEqual(d_rt["profile"], "default")
+        self.assertIs(d_rt["fast"], True)
+        self.assertIn("--fast", d_rt["clients"]["lm_studio"]["config"]["mcpServers"]["skydesk"]["args"])
 
     def test_v510_cmd_init_ssh_shutdown_after_compile_ordering(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v5.2.0 - Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v5.2.1 - Lightweight native Windows GUI automation (local or over SSH).
 
 Zero-dependency Python 3 client that speaks newline-delimited JSON to a ~218 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "5.2.0"
+VERSION = "5.2.1"
 SKYDESK_CONFIG_PATH = Path.home() / ".config" / "skydesk" / "config.json"
 LEGACY_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 DEFAULT_CONFIG_PATH = LEGACY_CONFIG_PATH
@@ -2743,19 +2743,32 @@ def _quote_cli_arg(arg: str, is_local: bool) -> str:
     return shlex.quote(arg)
 
 
-def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
+def build_mcp_config_data(cfg: dict, profile: str = "default", *, fast: bool = False, allow_launch: bool = False) -> dict:
     is_local = bool(cfg.get("local"))
-    prof = str(profile or "full").strip().lower()
-    if prof == "local_sgr":
-        prof = "local-sgr"
-    if prof not in ("full", "core", "realtime", "frontier", "local-sgr"):
-        raise ValueError(f"Invalid profile: {profile!r} (expected 'full', 'core', 'realtime', 'frontier', or 'local-sgr')")
+    raw_prof = str(profile or "default").strip().lower()
+    if raw_prof == "local_sgr":
+        raw_prof = "local-sgr"
+    if raw_prof in ("default", "core", "frontier", "local-sgr"):
+        prof = "default"
+        eff_fast = bool(fast)
+    elif raw_prof in ("realtime", "fast"):
+        prof = "default"
+        eff_fast = True
+    elif raw_prof == "full":
+        prof = "full"
+        eff_fast = bool(fast)
+    else:
+        raise ValueError(f"Invalid profile: {profile!r} (expected 'default' or 'full')")
     uvx_args = ["--from", "skydesk", "skydesk-mcp"]
     extra_flags = []
     if is_local:
         extra_flags += ["--local", "--auto-init"]
-    if prof != "full":
-        extra_flags += ["--profile", prof]
+    if prof == "full":
+        extra_flags += ["--profile", "full"]
+    if eff_fast:
+        extra_flags += ["--fast"]
+    if allow_launch:
+        extra_flags += ["--allow-launch"]
     if int(cfg["gui_port"]) != 18799:
         extra_flags += ["--gui-port", str(cfg["gui_port"])]
     if is_local and cfg.get("local_dir") and cfg["local_dir"] != default_local_dir():
@@ -2807,6 +2820,8 @@ def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
         "action": "mcp-config",
         "mode": "local" if is_local else "ssh",
         "profile": prof,
+        "fast": eff_fast,
+        "allow_launch": bool(allow_launch),
         "clients": {
             "claude_code": claude_code_entry,
             "claude_desktop": {
@@ -2846,8 +2861,8 @@ def build_mcp_config_data(cfg: dict, profile: str = "full") -> dict:
     }
 
 
-def cmd_mcp_config(cfg: dict, client: str, profile: str = "full") -> int:
-    data = build_mcp_config_data(cfg, profile=profile)
+def cmd_mcp_config(cfg: dict, client: str, profile: str = "default", *, fast: bool = False, allow_launch: bool = False) -> int:
+    data = build_mcp_config_data(cfg, profile=profile, fast=fast, allow_launch=allow_launch)
     key = str(client or "json").strip().lower()
     if key == "json":
         print(json.dumps(data, ensure_ascii=False, indent=2))
@@ -3326,9 +3341,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mcfg.add_argument(
         "--profile",
-        choices=["full", "core", "realtime", "frontier", "local-sgr", "local_sgr"],
-        default="full",
-        help="MCP tool profile to include in snippet",
+        metavar="{default,full}",
+        default="default",
+        help="MCP tool profile to include in snippet: 'default' (7 lean tools) or 'full' (14 tools)",
+    )
+    p_mcfg.add_argument(
+        "--fast",
+        action="store_true",
+        help="Include --fast (0ms wait, diff_bbox, auto-skip, sticky ROI)",
+    )
+    p_mcfg.add_argument(
+        "--allow-launch",
+        action="store_true",
+        help="Include --allow-launch (opt-in win_gui_launch)",
     )
 
     sub.add_parser("ping", parents=[shared], help="Check listener version, PID, and RAM usage")
@@ -3502,7 +3527,13 @@ def main(argv=None) -> int:
         return cmd_doctor(cfg)
 
     if args.cmd == "mcp-config":
-        return cmd_mcp_config(cfg, args.client, profile=getattr(args, "profile", "full"))
+        return cmd_mcp_config(
+            cfg,
+            args.client,
+            profile=getattr(args, "profile", "default"),
+            fast=bool(getattr(args, "fast", False)),
+            allow_launch=bool(getattr(args, "allow_launch", False)),
+        )
 
     shot_dest = ""
     fmt = "png" if getattr(args, "png", False) else "jpeg"

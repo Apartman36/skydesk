@@ -343,10 +343,12 @@ namespace WinSshGui
         {
             if (h == IntPtr.Zero) return;
             IntPtr root = GetRootHwnd(h);
+            uint pid = GetWindowPid(root);
+            if (pid != 0u && pid == unchecked((uint)Program.SelfPid))
+                throw new AgentException("target_self_blocked", "Cannot target SkyDesk own window", unchecked((int)pid), Program.SelfPid);
             if (hung && IsHungAppWindow(root))
                 throw new AgentException("target_hung", "Target hung", 0, 0);
-            uint pid = GetWindowPid(root);
-            if (pid == 0 || pid == unchecked((uint)Process.GetCurrentProcess().Id)) return;
+            if (pid == 0u) return;
             int targetIl = GetProcessIntegrityRid(pid);
             if (targetIl > SelfRid)
                 throw new AgentException("target_elevated", "Target elevated", targetIl, SelfRid);
@@ -571,6 +573,7 @@ namespace WinSshGui
 
                 uint pid;
                 GetWindowThreadProcessId(h, out pid);
+                if (pid == unchecked((uint)Program.SelfPid)) return true;
                 string pname = GetProcessNameFast(pid, Pids);
 
                 if (Sel == null || Sel.Matches(h, pname, title))
@@ -595,9 +598,12 @@ namespace WinSshGui
                     {
                         string title = GetWindowTitle(h);
                         uint pid = GetWindowPid(h);
-                        string pname = GetProcessNameFast(pid, null);
-                        if (sel.Matches(h, pname, title))
-                            single.Add(new WindowInfo { Hwnd = h, Pid = pid, Proc = pname, Title = title, Clk = cloaked != 0 });
+                        if (pid != unchecked((uint)Program.SelfPid))
+                        {
+                            string pname = GetProcessNameFast(pid, null);
+                            if (sel.Matches(h, pname, title))
+                                single.Add(new WindowInfo { Hwnd = h, Pid = pid, Proc = pname, Title = title, Clk = cloaked != 0 });
+                        }
                     }
                 }
                 return single;
@@ -872,6 +878,51 @@ namespace WinSshGui
             return null;
         }
 
+        private static readonly HashSet<string> BlockedLaunchLolBins = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "powershell", "powershell.exe",
+            "pwsh", "pwsh.exe",
+            "cmd", "cmd.exe",
+            "mshta", "mshta.exe",
+            "wscript", "wscript.exe",
+            "cscript", "cscript.exe",
+            "regsvr32", "regsvr32.exe",
+            "rundll32", "rundll32.exe",
+            "certutil", "certutil.exe",
+            "bitsadmin", "bitsadmin.exe",
+            "msiexec", "msiexec.exe",
+            "schtasks", "schtasks.exe",
+            "wmic", "wmic.exe"
+        };
+
+        private static bool IsUncPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            string t = path.Trim();
+            if (t.Length < 2) return false;
+            return (t[0] == '\\' || t[0] == '/') && (t[1] == '\\' || t[1] == '/');
+        }
+
+        public static string ExtractExeBasename(string exeOrPath)
+        {
+            if (string.IsNullOrWhiteSpace(exeOrPath)) return "";
+            string norm = exeOrPath.Trim().Replace('/', '\\');
+            int sep = norm.LastIndexOf('\\');
+            string baseName = (sep >= 0) ? norm.Substring(sep + 1) : norm;
+            int colon = baseName.LastIndexOf(':');
+            if (colon >= 0) baseName = baseName.Substring(colon + 1);
+            return baseName.Trim().TrimEnd('.');
+        }
+
+        private static void CheckLaunchPolicy(string exeOrPath)
+        {
+            if (IsUncPath(exeOrPath))
+                throw new AgentException("launch_blocked", "UNC paths are blocked in launch", 0, 0);
+            string baseName = ExtractExeBasename(exeOrPath);
+            if (!string.IsNullOrEmpty(baseName) && BlockedLaunchLolBins.Contains(baseName))
+                throw new AgentException("launch_blocked", "Executable blocked by launch policy: " + baseName, 0, 0);
+        }
+
         private static string ResolveExecutablePath(string exe)
         {
             if (string.IsNullOrWhiteSpace(exe))
@@ -879,6 +930,7 @@ namespace WinSshGui
             string trimmed = exe.Trim();
             if (trimmed.Length > 1024 || ContainsControlChars(trimmed) || trimmed.IndexOf('"') >= 0)
                 throw new AgentException("invalid_argument", "Invalid exe", 0, 0);
+            CheckLaunchPolicy(trimmed);
             for (int i = 0; i < trimmed.Length; i++)
             {
                 char c = trimmed[i];
@@ -892,8 +944,13 @@ namespace WinSshGui
                 string full;
                 try { full = Path.GetFullPath(trimmed); }
                 catch (Exception) { throw new AgentException("invalid_argument", "Invalid exe path", 0, 0); }
+                CheckLaunchPolicy(full);
                 if (File.Exists(full)) return full;
-                if (!Path.HasExtension(full) && File.Exists(full + ".exe")) return full + ".exe";
+                if (!Path.HasExtension(full) && File.Exists(full + ".exe"))
+                {
+                    CheckLaunchPolicy(full + ".exe");
+                    return full + ".exe";
+                }
                 throw new AgentException("launch_failed", "Executable not found: " + trimmed, 0, 0);
             }
 
@@ -915,7 +972,7 @@ namespace WinSshGui
                 for (int i = 0; i < parts.Length; i++)
                 {
                     string d = parts[i].Trim().Trim('"');
-                    if (d.Length > 0) searchDirs.Add(d);
+                    if (d.Length > 0 && !IsUncPath(d)) searchDirs.Add(d);
                 }
             }
 
@@ -927,12 +984,22 @@ namespace WinSshGui
                     try
                     {
                         string p = Path.Combine(searchDirs[di], cn);
-                        if (File.Exists(p)) return Path.GetFullPath(p);
+                        if (File.Exists(p))
+                        {
+                            string resolved = Path.GetFullPath(p);
+                            CheckLaunchPolicy(resolved);
+                            return resolved;
+                        }
                     }
+                    catch (AgentException) { throw; }
                     catch (Exception) { }
                 }
                 string regPath = TryLookupAppPathRegistry(cn);
-                if (regPath != null) return regPath;
+                if (regPath != null)
+                {
+                    CheckLaunchPolicy(regPath);
+                    return regPath;
+                }
             }
             throw new AgentException("launch_failed", "Executable not found: " + trimmed, 0, 0);
         }
@@ -940,7 +1007,10 @@ namespace WinSshGui
         public static void LaunchProcess(string exe, string[] argList, string rawArgs, string workingDir, out int pid, out string resolvedExe)
         {
             pid = 0;
+            if (!string.IsNullOrWhiteSpace(workingDir) && IsUncPath(workingDir))
+                throw new AgentException("launch_blocked", "UNC paths are blocked in working_dir", 0, 0);
             resolvedExe = ResolveExecutablePath(exe);
+            CheckLaunchPolicy(resolvedExe);
 
             string workDirFull = null;
             if (!string.IsNullOrWhiteSpace(workingDir))
@@ -948,8 +1018,12 @@ namespace WinSshGui
                 string wd = workingDir.Trim();
                 if (wd.Length > 1024 || ContainsControlChars(wd) || wd.IndexOf('"') >= 0)
                     throw new AgentException("invalid_argument", "Invalid working_dir", 0, 0);
+                if (IsUncPath(wd))
+                    throw new AgentException("launch_blocked", "UNC paths are blocked in working_dir", 0, 0);
                 try { workDirFull = Path.GetFullPath(wd); }
                 catch (Exception) { throw new AgentException("invalid_argument", "Invalid working_dir", 0, 0); }
+                if (IsUncPath(workDirFull))
+                    throw new AgentException("launch_blocked", "UNC paths are blocked in working_dir", 0, 0);
                 if (!Directory.Exists(workDirFull))
                     throw new AgentException("invalid_argument", "Working directory not found", 0, 0);
             }

@@ -66,8 +66,9 @@ namespace WinSshGui
         public readonly string ShortErr;
         public readonly int RunId;
         public readonly bool IsBlocked;
+        public readonly string Detail;
 
-        public ActionLogEntry(long seq, long utcTicks, string action, int execMs, bool ok, string shortErr, int runId, bool isBlocked)
+        public ActionLogEntry(long seq, long utcTicks, string action, int execMs, bool ok, string shortErr, int runId, bool isBlocked, string detail)
         {
             Seq = seq;
             UtcTicks = utcTicks;
@@ -77,6 +78,7 @@ namespace WinSshGui
             ShortErr = shortErr;
             RunId = runId;
             IsBlocked = isBlocked;
+            Detail = detail;
         }
     }
 
@@ -118,6 +120,9 @@ namespace WinSshGui
                    err == "user_interrupted" ||
                    err == "locked" ||
                    err == "target_elevated" ||
+                   err == "target_self_blocked" ||
+                   err == "launch_blocked" ||
+                   err == "wrong_target" ||
                    err == "input_blocked" ||
                    err == "stale_layout" ||
                    err == "inactive_session";
@@ -154,12 +159,31 @@ namespace WinSshGui
             return sb.ToString();
         }
 
+        private static string SanitizeDetail(string raw, int maxLen)
+        {
+            if (string.IsNullOrEmpty(raw)) return null;
+            StringBuilder sb = new StringBuilder(Math.Min(raw.Length, maxLen));
+            for (int i = 0; i < raw.Length && sb.Length < maxLen; i++)
+            {
+                char c = raw[i];
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')
+                    sb.Append(c);
+            }
+            return sb.Length > 0 ? sb.ToString() : null;
+        }
+
         public static void Record(string action, long execMs, bool ok, string errorCode)
+        {
+            Record(action, execMs, ok, errorCode, null);
+        }
+
+        public static void Record(string action, long execMs, bool ok, string errorCode, string detail)
         {
             string safeAct = SanitizeTag(action, 24);
             if (safeAct.Length == 0) safeAct = "unknown";
             string safeErr = ok ? null : SanitizeTag(errorCode, 32);
             if (!ok && string.IsNullOrEmpty(safeErr)) safeErr = "error";
+            string safeDetail = SanitizeDetail(detail, 32);
             long nowTicks = DateTime.UtcNow.Ticks;
             bool isMeta = IsMetaAction(safeAct);
             bool isBlocked = (!isMeta && !ok && IsBlockedError(safeErr));
@@ -188,7 +212,7 @@ namespace WinSshGui
                     }
                 }
                 long seq = Interlocked.Increment(ref _writeSeq);
-                ActionLogEntry entry = new ActionLogEntry(seq, nowTicks, safeAct, ms, ok, safeErr, runId, isBlocked);
+                ActionLogEntry entry = new ActionLogEntry(seq, nowTicks, safeAct, ms, ok, safeErr, runId, isBlocked, safeDetail);
                 Interlocked.Exchange(ref _slots[(int)(seq & RING_MASK)], entry);
             }
         }
@@ -276,6 +300,8 @@ namespace WinSshGui
                     case "user_interrupted": return "Blocked: paused";
                     case "locked": return "Screen locked";
                     case "target_elevated": return "Blocked: admin window";
+                    case "target_self_blocked": return "Blocked: own panel";
+                    case "launch_blocked": return "Blocked: launch policy";
                     case "input_blocked": return "Blocked: input denied";
                     case "stale_layout": return "Layout changed";
                     case "inactive_session": return "Inactive session";
@@ -292,6 +318,7 @@ namespace WinSshGui
                 case "drag": return "Drag";
                 case "key": return "Key";
                 case "focus": return "Focus";
+                case "launch": return !string.IsNullOrEmpty(e.Detail) ? ("launch " + e.Detail) : "Launch app";
                 case "wait_for": return "Wait for UI";
                 case "clipboard": return "Clipboard";
                 case "batch": return "Batch";
@@ -340,7 +367,7 @@ namespace WinSshGui
     {
         public ThemeMode Theme = ThemeMode.Auto;
         public string Client = "cursor";
-        public string Profile = "core";
+        public string Profile = "default";
         public string Motion = "off";
         public bool PinOnTop = false;
         public bool TakeoverLatch = true;
@@ -391,9 +418,11 @@ namespace WinSshGui
                         {
                             d.Client = v;
                         }
-                        else if (k == "profile" && Array.IndexOf(McpConfigBuilder.Profiles, v) >= 0)
+                        else if (k == "profile")
                         {
-                            d.Profile = v;
+                            if (v == "core" || v == "frontier" || v == "local-sgr" || v == "local_sgr") v = "default";
+                            else if (v == "realtime") v = "fast";
+                            if (Array.IndexOf(McpConfigBuilder.Profiles, v) >= 0) d.Profile = v;
                         }
                         else if (k == "motion" && Array.IndexOf(McpConfigBuilder.Motions, v) >= 0)
                         {
@@ -476,7 +505,7 @@ namespace WinSshGui
         public const uint WM_TRAY_QUIT = 0x8003u;
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011u;
         public const int ACTIVE_HOLD_MS = 1500;
-        private const long TAKEOVER_WINDOW_TICKS = 2500L * TimeSpan.TicksPerMillisecond;
+        private const long TAKEOVER_WINDOW_TICKS = 15000L * TimeSpan.TicksPerMillisecond;
         private const int TAKEOVER_BASE_PX = 40;
 
         private const long HWND_STOPPED = -1L;
@@ -486,6 +515,7 @@ namespace WinSshGui
         private static long _trayMsgHwndRaw = 0L;
         internal static long _panelHwndRaw = 0L;
         private static int _inFlightOps = 0;
+        private static int _mutatingInFlightOps = 0;
         private static long _lastActionTicks = 0L;
         internal static int _notifiedActive = 0;
         private static Thread _trayThread;
@@ -504,6 +534,7 @@ namespace WinSshGui
         public static bool IsEnabled { get { return _enabled; } }
         public static bool IsStopRequested { get { return _stopRequested; } }
         public static int InFlightOps { get { return Interlocked.CompareExchange(ref _inFlightOps, 0, 0); } }
+        public static int MutatingInFlightOps { get { return Interlocked.CompareExchange(ref _mutatingInFlightOps, 0, 0); } }
         public static bool TakeoverLatchEnabled
         {
             get { return _takeoverLatchEnabled; }
@@ -526,7 +557,7 @@ namespace WinSshGui
         private static bool IsMutatingUiAction(string act)
         {
             return act == "click" || act == "click_uia" || act == "drag" ||
-                   act == "scroll" || act == "type" || act == "key" || act == "batch";
+                   act == "scroll" || act == "type" || act == "key" || act == "batch" || act == "launch";
         }
 
         internal static void DisarmMouseTakeover()
@@ -613,7 +644,7 @@ namespace WinSshGui
 
         internal static bool CheckMouseTakeoverBetweenActions()
         {
-            if (!_enabled || !_takeoverLatchEnabled || Program.IsUiPaused || Program.IsUiReadOnly || InFlightOps > 0)
+            if (!_enabled || !_takeoverLatchEnabled || Program.IsUiPaused || Program.IsUiReadOnly || MutatingInFlightOps > 0)
             {
                 DisarmMouseTakeover();
                 return false;
@@ -644,7 +675,7 @@ namespace WinSshGui
                 if (IsPointOnOwnPanel(cur)) return false;
                 lock (_takeoverLock)
                 {
-                    if (!_takeoverArmed || _takeoverAnchorTicks != aTicks || InFlightOps > 0) return false;
+                    if (!_takeoverArmed || _takeoverAnchorTicks != aTicks || MutatingInFlightOps > 0) return false;
                     _takeoverArmed = false;
                 }
                 LatchMouseTakeoverStop();
@@ -930,6 +961,7 @@ namespace WinSshGui
             {
                 CheckMouseTakeoverBetweenActions();
                 DisarmMouseTakeover();
+                Interlocked.Increment(ref _mutatingInFlightOps);
             }
             Interlocked.Increment(ref _inFlightOps);
             Interlocked.Exchange(ref _lastActionTicks, DateTime.UtcNow.Ticks);
@@ -939,6 +971,11 @@ namespace WinSshGui
 
         public static void EndAction(string action, long execMs, bool ok, string errorCode)
         {
+            EndAction(action, execMs, ok, errorCode, null);
+        }
+
+        public static void EndAction(string action, long execMs, bool ok, string errorCode, string detail)
+        {
             if (!_enabled || action == "ping") return;
             Interlocked.Exchange(ref _lastActionTicks, DateTime.UtcNow.Ticks);
             int remaining = Interlocked.Decrement(ref _inFlightOps);
@@ -947,7 +984,17 @@ namespace WinSshGui
                 Interlocked.Exchange(ref _inFlightOps, 0);
                 remaining = 0;
             }
-            ActionLogRing.Record(action, execMs, ok, errorCode);
+            int mutRemaining = MutatingInFlightOps;
+            if (IsMutatingUiAction(action))
+            {
+                mutRemaining = Interlocked.Decrement(ref _mutatingInFlightOps);
+                if (mutRemaining < 0)
+                {
+                    Interlocked.Exchange(ref _mutatingInFlightOps, 0);
+                    mutRemaining = 0;
+                }
+            }
+            ActionLogRing.Record(action, execMs, ok, errorCode, detail);
 
             if (!ok && errorCode == "user_interrupted" && _takeoverLatchEnabled &&
                 !Program.IsUiPaused && !Program.IsUiReadOnly)
@@ -955,10 +1002,10 @@ namespace WinSshGui
                 // Mid-flight physical mouse takeover detected by InputSend/HumanInput -> latch Stop
                 LatchMouseTakeoverStop();
             }
-            else if (ok && remaining == 0 && IsMutatingUiAction(action) &&
+            else if (ok && mutRemaining == 0 && IsMutatingUiAction(action) &&
                      _takeoverLatchEnabled && !Program.IsUiPaused && !Program.IsUiReadOnly)
             {
-                // Arm short post-action anchor to catch physical mouse grab between rapid loop calls
+                // Arm 15s post-action anchor to catch physical mouse grab across LLM turns & read-only shots
                 ArmMouseTakeoverAnchor();
                 NotifyStateChanged();
             }
@@ -1614,12 +1661,13 @@ namespace WinSshGui
                 ClientFormat.Json)
         };
 
-        public static readonly string[] Profiles = new string[] { "core", "realtime", "full" };
+        public static readonly string[] Profiles = new string[] { "default", "full", "fast" };
+        public static readonly string[] ProfileLabels = new string[] { "Default", "Full", "Fast" };
         public static readonly string[] ProfileDescs = new string[]
         {
-            "Recommended \u00B7 7 tools \u00B7 CLI also has frontier & local-sgr",
-            "Fast \u00B7 6 tools \u00B7 diffs & ROI",
-            "All 15 tools \u00B7 UIA, launch, scroll, drag"
+            "Recommended \u00B7 7 lean tools \u00B7 compact e1..eN & auto-guards",
+            "All 14 tools \u00B7 UIA, wait_for, clipboard, batch",
+            "Fast loop \u00B7 7 tools \u00B7 0ms wait, diffs & auto-skip"
         };
         public static readonly string[] Motions = new string[] { "off", "subtle", "natural", "casual" };
         public static readonly string[] MotionDescs = new string[]
@@ -1679,7 +1727,8 @@ namespace WinSshGui
         private static List<string> BuildUvxArgs(string profile, string motion, int port)
         {
             List<string> args = new List<string>(new string[] { "--from", "skydesk", "skydesk-mcp", "--local", "--auto-init" });
-            if (!string.IsNullOrEmpty(profile) && profile != "full") { args.Add("--profile"); args.Add(profile); }
+            if (profile == "full") { args.Add("--profile"); args.Add("full"); }
+            else if (profile == "fast") { args.Add("--fast"); }
             if (!string.IsNullOrEmpty(motion) && motion != "off") { args.Add("--human"); args.Add(motion); }
             if (port != 18799) { args.Add("--gui-port"); args.Add(port.ToString(CultureInfo.InvariantCulture)); }
             string actualTok = Program.TokenPath;
@@ -4134,7 +4183,7 @@ namespace WinSshGui
 
             TxtR("2. Tool set", FontRole.Bold, t.TextPrimary, 32, 245, 94, 26, 0);
             int pIdx = Math.Max(0, Array.IndexOf(McpConfigBuilder.Profiles, _ctx.SelectedProfile));
-            DrawSegmentedRow(R(132, 245, 276, 26), _rcProfs, McpConfigBuilder.Profiles, pIdx, HIT_PROF_BASE);
+            DrawSegmentedRow(R(132, 245, 276, 26), _rcProfs, McpConfigBuilder.ProfileLabels, pIdx, HIT_PROF_BASE);
             TxtR(McpConfigBuilder.ProfileDescs[pIdx], FontRole.Small, t.TextMuted, 32, 273, 376, 16, 3);
 
             TxtR("3. Motion", FontRole.Bold, t.TextPrimary, 32, 295, 94, 26, 0);

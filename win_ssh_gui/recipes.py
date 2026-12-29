@@ -29,7 +29,7 @@ MAX_DESCRIPTION_LEN = 200
 MAX_PROCESS_LEN = 128
 MAX_RECIPE_DEPTH = 32
 ALLOWED_STEP_ACTIONS = frozenset({
-    "ping", "status", "shot", "uia", "wait_for", "focus",
+    "ping", "status", "shot", "uia", "wait_for", "focus", "launch",
     "click", "click_uia", "drag", "scroll", "type", "key", "clipboard", "sleep",
 })
 

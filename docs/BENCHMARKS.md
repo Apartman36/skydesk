@@ -1,9 +1,36 @@
-# Benchmarks (`SkyDesk` / `win-ssh-gui` v5.2.0)
+# Benchmarks (`SkyDesk` / `win-ssh-gui` v5.2.1)
 
-All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux -> Windows 11`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<= 256 KB` / `262,144 B`, compiled `218.0 KB` / `223,232 B` in `v5.2.0`, `0` warnings) + `--local` smoke checks on every push.
+All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux -> Windows 11`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<= 256 KB` / `262,144 B`, `218.0 KB` / `223,232 B`, `0` warnings) + `--local` smoke checks + `scripts/check_consistency.py` on every push.
 
-- Reusable state-oracle & multi-app E2E suite (all 15 MCP tools + `--profile frontier`/`local-sgr`/`core`/`realtime` + physical user kill-switch + Win11 Calculator + hung-window + occluded `PrintWindow` + security + 50-op leak burst): [`scripts/bench_e2e.py`](../scripts/bench_e2e.py)
+- Reusable state-oracle & multi-app E2E suite (all 14 core MCP tools + opt-in `--allow-launch` + `--profile default`/`full`/`--fast` + physical user kill-switch + Win11 Calculator + hung-window + occluded `PrintWindow` + security + 50-op leak burst): [`scripts/bench_e2e.py`](../scripts/bench_e2e.py)
 - Historical v1.0.0 10-target real-world suite: [`benchmarks/results-2026-12-20.json`](../benchmarks/results-2026-12-20.json) · [`benchmarks/run_10_services.py`](../benchmarks/run_10_services.py)
+
+---
+
+## `v5.2.1` 44-Run Live A/B Stress-Test & `reason` Ablation
+
+Before simplifying 5 MCP profiles down to 2 (`default` and `full`) in `v5.2.1`, we ran a **44-run live A/B stress-test** on Windows 11 (`2560x1440`, RTX 5060 Ti 16 GB + Codex CLI `0.180.0`) across **5 models** (`gpt-6.1-terra`, `gpt-6-luna`, `Qwen3.5-4B`, `Qwen3.5-9B`, `Qwen4-35B-A3B`) and **4 tasks** (`T1_calc`, `T2_notepad`, `T4_chrome_form`, `T5_paint_house`):
+
+### Empirical Findings That Drove `v5.2.1`
+
+| Experiment | Scope | Result | Design Decision in `v5.2.1` |
+| :--- | :--- | :--- | :--- |
+| **Codex CLI `0.180.0` probe** | Live stdio MCP | Custom `server/discover` returned an incompatible payload -> `0` tools discovered; returning `-32601 Method not found` restored **100%** tool discovery | Removed custom `server/discover` handler in `win_ssh_gui/mcp/server.py` |
+| **Codex `frontier` vs `core`** | 16 runs (2 models x 4 tasks) | Non-drag tasks (`T1`, `T2`, `T4`): tied **`5/6 (83.3%)`** with **`-17.0%` total tokens**, **`-24.6%` uncached input**, **`-15.7%` wall time** (`gpt-6.1-terra`: `3/3`, `-25.1%` tokens, `-18.5%` wall). Omitting drag/scroll caused `T5_paint_house` regression (`7/8 -> 5/8`) | Include `win_gui_drag_scroll` in `default` (`7` tools, `4,997` chars / `~1,249` tok, `-70.5%` vs `full`) |
+| **Local VLMs `core` vs `local-sgr`** | 24 runs (3 models x 4 tasks) | Pass rate jumped **`7/12 (58.3%) -> 9/12 (75.0%, +16.7 pp)`**, tool errors dropped **`-81.3%` (`16 -> 3`)**, `Qwen3.5-9B` rose `1/4 (25%) -> 3/4 (75%)` with `0` errors; `e1..eN` lines cut `T4_chrome_form` tokens **`-16.8%` to `-43.2%`** on all 5 models (`3/3` local VLMs passed `T4` after the dropdown hint) | Make compact `e1..eN` lines, `coord_space="shot"`, auto-attached `layout_hash`/`annotation_id`, and `non_editable_element` universal in `default` |
+| **`reason` Field Ablation** | 4 runs (`Qwen3.5-4B`, `reason` vs no-`reason`) | Removing `reason` **beat** keeping it: **`3/4 (75%)` vs `2/4 (50%)`** (passing `T1_calc`), **`-48.5%` tokens on `T2_notepad`** (`5,496` vs `10,670`), **`-4.2%` tokens on `T4_chrome_form`** (`34,098` vs `35,601`, same 7-call path, `0` errors) | Removed forced `reason` field from all profiles |
+
+### `v5.2.1` Live MCP Wire Budgets & Verification
+
+| Profile / Modifier | Tools | `tools/list` + `instructions` | Est. Tokens | Notes |
+| :--- | :---: | ---: | ---: | :--- |
+| **`--profile default`** (default) | **7** | **`4,997` chars** (`4,486` + `511`) | **`~1,249` tok** | **`-70.5%`** vs `full`; compact `e1..eN`, `coord_space="shot"`, universal `non_editable_element`, explicit `readOnlyHint`/`destructiveHint` |
+| `--profile default --fast` | 7 | `5,044` chars (`4,486` + `558`) | `~1,261` tok | `wait_ms=0`, `diff_bbox=true`, `if_changed_from=auto`, sticky `--region` |
+| `--profile default --allow-launch` | 8 | `5,533` chars (`5,001` + `532`) | `~1,383` tok | Opt-in `win_gui_launch` (UNC & 13 LOLBins hard-blocked) |
+| **`--profile full`** | **14** | **`16,914` chars** (`16,460` + `454`) | **`~4,228` tok** | Adds `ping`, `uia`, `wait_for`, `click_uia`, `drag`, `scroll`, `clipboard`, `batch` |
+| `--profile full --allow-launch` | 15 | `17,717` chars (`17,238` + `479`) | `~4,429` tok | Full toolset + opt-in `win_gui_launch` |
+| Silent legacy aliases (`core`, `frontier`, `local-sgr`, `realtime`) | 7 | `4,997` / `5,044` chars | `~1,249` / `~1,261` | Zero breaking changes for existing user configs |
+| Unit + static C# audit tests | — | **`227/227` PASS** | — | Plus `scripts/check_consistency.py` exit `0` (`0` warnings) |
 
 ---
 
@@ -22,9 +49,9 @@ Verified live on **2026-12-28** on the same Windows 11 Pro machine (`DESKTOP-04E
 | MCP `--profile local-sgr` (7 SGR tools + instructions) | **`5,100` chars (`~1,275` tok)** | Compact `e1..eN` lines (`-66%` runtime tokens/shot vs JSON) |
 | Unit + static C# audit tests | **`223/223` PASS** | Includes `win_gui_launch`, `notifications/cancelled`, `frontier`, `local-sgr` |
 
-### `T4_chrome_form` Head-to-Head: `v5.0.0` Baseline (`0/6`) vs `v5.2.0 --profile local-sgr` (`2/3`)
+### `T4_chrome_form` Head-to-Head: `v5.0.0` Baseline (`0/3`) vs `v5.2.0 --profile local-sgr` (`2/3`)
 
-In both `v4.0.0` and `v5.0.0`, **0 out of 6 (`0.0%`)** quantized local VLMs passed `T4_chrome_form` (fill `Full Name = Anton Sarychev`, select `<select> Role = Architect`, check `I agree to terms`, click `Submit Form`, verified deterministically via `RESULT_OK: Anton Sarychev|Architect|yes`). With `v5.2.0 --profile local-sgr` (7 compact SGR tools, required first-field `reason`, compact `e1..eN` element lines, `coord_space="shot"` default, fail-closed `non_editable_element`, silent `layout_hash` + `annotation_id`):
+In `v5.0.0`, **0 out of 3** tested local VLMs (and 0 out of 6 across the broader 6-model `v5.0.0` Arena grid) passed `T4_chrome_form` (fill `Full Name = Anton Sarychev`, select `<select> Role = Architect`, check `I agree to terms`, click `Submit Form`, verified deterministically via `RESULT_OK: Anton Sarychev|Architect|yes`). With `v5.2.0 --profile local-sgr` (7 compact SGR tools, compact `e1..eN` element lines, `coord_space="shot"` default, fail-closed `non_editable_element`, silent `layout_hash` + `annotation_id`):
 
 | Model (RTX 5060 Ti 16 GB) | Version / Profile | Pass | Turns (Solved @) | MCP Calls | Errors | Prompt Tokens | Total Tokens | Avg tok/s | Wall Time |
 | :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -358,7 +385,7 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 
 ---
 
-## 3. Architecture Evolution (Gen 1 -> v5.2.0)
+## 3. Architecture Evolution (Gen 1 -> v5.2.1)
 
 | Generation | Transport / Execution | `ping` (p50) | `status` (p50) | Active Shot | Binary / RAM |
 | :--- | :--- | :---: | :---: | :---: | :---: |
@@ -370,7 +397,8 @@ Fresh idle listener RAM on live Windows 11: **`24.5 MB`** RSS / **`19.6 MB`** Pr
 | **Gen 6 (`v4.0.0`, `--local` TCP & Parallel MCP)** | 85.5 KB 6-file C# `.exe` (0 WPF) + `win_ssh_gui/mcp/` + Parallel Multi-Target + UIA Cache/Diff + Kill-Switch | **0.59 ms** | **1.11 ms** | **9.8 ms (JPEG)** | 85.5 KB / ~24 MB bridge RSS |
 | **Gen 7 (`v5.0.0`, Realtime + Patterns + Biomech)** | 112.5 KB 7-file C# `.exe` + `--profile realtime` (`1.76K` tok) + UIA Patterns + `ensure_en_layout` + 4x BGR `diff_bbox` + `redact_passwords` + Opt-In Biomechanical Input + Zero-LOH Hash/Dedup Diet | **0.83 ms** (local) / **41.1 ms** (SSH) | **1.11 ms** | **138.6 ms** (1440p) / **130.8 ms** (realtime 960p) | 112.5 KB / `23.7 MB` fresh WS, `19.1 MB` fresh Private |
 | **Gen 8 (`v5.1.0`, Fluent 2 Tray GUI + macOS/Linux Hardening)** | 180.0 KB (`184,320` B) 8-file C# `.exe` (`TrayUi.cs`) + Windows 11 Acrylic/Mica Tray Panel (`Overview` + `Connect` + `?` GDI+ Motion Preview) + `Control \| Watch only \| Stop` + `WDA_EXCLUDEFROMCAPTURE` + macOS `ControlPath` & Symlink Hardening | `0 ms` warm `win_exec_ms` (`<1 ms` local TCP) | `1.11 ms` | `138.6 ms` (1440p) | 180.0 KB / `25.13 MB` idle Private (`31.6 MB` panel open), `0` Defender threats, `212/212` tests |
-| **Gen 9 (`v5.2.0`, Frontier/Local-SGR + `win_gui_launch` + Resilient SSH)** | **218.0 KB (`223,232` B) 8-file C# `.exe` + `--profile frontier` (`~1,006` tok, `-52.1%` vs `core`) + `--profile local-sgr` (`0/6 -> 2/3` `T4_chrome_form`, compact `e1..eN` lines `-66%`) + `win_gui_launch` (`CreateProcessW`) + SSH `ControlMaster` Auto-Recovery + MCP `notifications/cancelled` + Settings Overlay & `Ctrl+Alt+Backspace`** | **`0–5 ms`** warm `win_exec_ms` (`<1 ms` local TCP) | **`1.11 ms`** | **`41 ms`** (1280x720) / **`138.6 ms`** (1440p) | **218.0 KB / `37.3–38.6 MB` panel-open Private, `0.06–0.17%` idle CPU, `0` Defender threats, `223/223` tests** |
+| **Gen 9 (`v5.2.0`, Frontier/Local-SGR + `win_gui_launch` + Resilient SSH)** | 218.0 KB (`223,232` B) 8-file C# `.exe` + `--profile frontier` (`~1,006` tok) + `--profile local-sgr` (`0/3 -> 2/3` `T4_chrome_form`, compact `e1..eN` lines `-66%`) + `win_gui_launch` (`CreateProcessW`) + SSH `ControlMaster` Auto-Recovery + MCP `notifications/cancelled` + Settings Overlay & `Ctrl+Alt+Backspace` | `0–5 ms` warm `win_exec_ms` (`<1 ms` local TCP) | `1.11 ms` | `41 ms` (1280x720) / `138.6 ms` (1440p) | 218.0 KB / `37.3–38.6 MB` panel-open Private, `0.06–0.17%` idle CPU, `0` Defender threats, `223/223` tests |
+| **Gen 10 (`v5.2.1`, 2-Profile Simplification + P0/P1 Hardening)** | **218.0 KB (`223,232` B) 8-file C# `.exe` + 2 clean profiles (`default` 7t / `~1,249` tok, `full` 14t / `~4,228` tok, `--fast`, 4 silent aliases) + Codex `0.180.0` `-32601` fix + opt-in `--allow-launch` (UNC & 13-LOLBin blocked) + `SelfPid` guard + 15 s `_mutatingInFlightOps` takeover latch + universal `non_editable_element`** | **`0–5 ms`** warm `win_exec_ms` (`<1 ms` local TCP) | **`1.11 ms`** | **`41 ms`** (1280x720) / **`138.6 ms`** (1440p) | **218.0 KB / `0` Defender threats, `227/227` tests, `check_consistency.py` 0 warnings** |
 
 ---
 

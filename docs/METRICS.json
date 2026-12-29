@@ -3,9 +3,9 @@
   "project": "SkyDesk",
   "package_name": "skydesk",
   "mcp_registry_name": "io.github.Apartman36/skydesk",
-  "version": "5.2.0",
-  "tests_passed": 223,
-  "local_sgr_jump": "0/6 -> 2/3",
+  "version": "5.2.1",
+  "tests_passed": 227,
+  "local_sgr_jump": "0/3 -> 2/3",
   "binary": {
     "bytes": 223232,
     "kb_display": "218 KB",
@@ -16,40 +16,19 @@
     "defender_threats": 0
   },
   "profiles": {
+    "default": {
+      "tools": 7,
+      "tools_chars": 4486,
+      "instructions_chars": 511,
+      "total_chars": 4997,
+      "est_tokens": 1249
+    },
     "full": {
-      "tools": 15,
-      "tools_chars": 17238,
-      "instructions_chars": 459,
-      "total_chars": 17697,
-      "est_tokens": 4424
-    },
-    "frontier": {
-      "tools": 7,
-      "tools_chars": 3656,
-      "instructions_chars": 368,
-      "total_chars": 4024,
-      "est_tokens": 1006
-    },
-    "local-sgr": {
-      "tools": 7,
-      "tools_chars": 4534,
-      "instructions_chars": 566,
-      "total_chars": 5100,
-      "est_tokens": 1275
-    },
-    "core": {
-      "tools": 7,
-      "tools_chars": 7985,
-      "instructions_chars": 415,
-      "total_chars": 8400,
-      "est_tokens": 2100
-    },
-    "realtime": {
-      "tools": 6,
-      "tools_chars": 7124,
-      "instructions_chars": 309,
-      "total_chars": 7433,
-      "est_tokens": 1858
+      "tools": 14,
+      "tools_chars": 16460,
+      "instructions_chars": 454,
+      "total_chars": 16914,
+      "est_tokens": 4228
     }
   },
   "localized_readmes": [
@@ -76,8 +55,8 @@
       "reason": "Legacy v5.1.0 binary size presented as current (current is 218 KB / 223,232 B)"
     },
     {
-      "pattern": "\\b14\\s+(?:core\\s+)?tools\\b",
-      "reason": "Legacy v5.0.0 tool count (current full profile has 15 tools including win_gui_launch)"
+      "pattern": "\\b0/6\\s*->\\s*2/3\\b",
+      "reason": "Mixed-denominator 0/6 -> 2/3 jump (use honest 0/3 -> 2/3 on the 3 tested local VLMs)"
     },
     {
       "pattern": "(?<!ex-)\\bWindsurf\\b",
@@ -85,8 +64,9 @@
     }
   ],
   "historical_line_markers": [
-    "v5.0.0",
+    "v5.2.0",
     "v5.1.0",
+    "v5.0.0",
     "v4.0.0",
     "v3.",
     "gen 1",

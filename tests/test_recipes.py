@@ -46,11 +46,12 @@ class TestRecipesV310(unittest.TestCase):
         ok, blocks = self.mcp.dispatch_tool("win_gui_recipe", args)
         return ok, json.loads(blocks[0]["text"])
 
-    def test_default_recipes_disabled_keeps_15_tools_and_budget_under_cap(self):
-        self.mcp.configure_runtime(profile="full", recipes=False, read_only=False, disable_tools=set())
+    def test_default_recipes_disabled_keeps_14_full_and_7_default_tools_and_budget_under_cap(self):
+        self.mcp.configure_runtime(profile="full", recipes=False, read_only=False, disable_tools=set(), allow_launch=False)
         active = self.mcp.get_active_tools()
-        self.assertEqual(len(active), 15)
+        self.assertEqual(len(active), 14)
         self.assertNotIn("win_gui_recipe", {t["name"] for t in active})
+        self.assertNotIn("win_gui_launch", {t["name"] for t in active})
         ctx_chars = len(json.dumps(active, separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
         self.assertLessEqual(ctx_chars, 19000)
 
@@ -58,21 +59,29 @@ class TestRecipesV310(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(meta["error_code"], "tool_disabled")
 
-        # JSON-RPC without --recipes rejects win_gui_recipe as unknown tool (-32602)
+        # JSON-RPC without --recipes rejects win_gui_recipe as unknown tool (-32602); default profile has 7 tools, full has 14
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "win_gui_recipe", "arguments": {"mode": "list"}}}),
         ]) + "\n"
         env = dict(os.environ)
         env.pop("WIN_SSH_GUI_RECIPES", None)
-        p = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=reqs, capture_output=True, text=True, check=True, env=env)
-        lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
-        self.assertEqual(len(lines[0]["result"]["tools"]), 15)
-        self.assertEqual(lines[1]["error"]["code"], -32602)
+        env.pop("SKYDESK_RECIPES", None)
+        env.pop("SKYDESK_ALLOW_LAUNCH", None)
+        env.pop("WIN_SSH_GUI_ALLOW_LAUNCH", None)
+        p_def = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=reqs, capture_output=True, text=True, check=True, env=env)
+        lines_def = [json.loads(line) for line in p_def.stdout.strip().splitlines()]
+        self.assertEqual(len(lines_def[0]["result"]["tools"]), 7)
+        self.assertEqual(lines_def[1]["error"]["code"], -32602)
+
+        p_full = subprocess.run([sys.executable, str(MCP_PATH), "--local", "--profile", "full"], input=reqs, capture_output=True, text=True, check=True, env=env)
+        lines_full = [json.loads(line) for line in p_full.stdout.strip().splitlines()]
+        self.assertEqual(len(lines_full[0]["result"]["tools"]), 14)
+        self.assertEqual(lines_full[1]["error"]["code"], -32602)
 
     def test_recipes_schema_glama_a_and_no_output_schema(self):
         active = self.mcp.get_active_tools()
-        self.assertEqual(len(active), 16)
+        self.assertEqual(len(active), 15)
         rt = next(t for t in active if t["name"] == "win_gui_recipe")
         self.assertTrue(rt.get("title"))
         self.assertTrue(40 <= len(rt["description"]) <= 240)
@@ -83,11 +92,17 @@ class TestRecipesV310(unittest.TestCase):
         step_props = rt["inputSchema"]["properties"]["steps"]["items"]["properties"]
         self.assertTrue(step_props["action"].get("description"))
 
-        # --profile core --recipes exposes 7 + 1 = 8 tools
+        # --profile default (and alias core) + --recipes exposes 7 + 1 = 8 tools
+        self.mcp.configure_runtime(profile="default", recipes=True, recipes_dir=str(self.recipes_dir), read_only=False, disable_tools=set())
+        def_names = {t["name"] for t in self.mcp.get_active_tools()}
+        self.assertEqual(len(def_names), 8)
+        self.assertIn("win_gui_recipe", def_names)
         self.mcp.configure_runtime(profile="core", recipes=True, recipes_dir=str(self.recipes_dir), read_only=False, disable_tools=set())
-        core_names = {t["name"] for t in self.mcp.get_active_tools()}
-        self.assertEqual(len(core_names), 8)
-        self.assertIn("win_gui_recipe", core_names)
+        self.assertEqual({t["name"] for t in self.mcp.get_active_tools()}, def_names)
+
+        # --profile full + --allow-launch + --recipes exposes 14 + 1 + 1 = 16 tools
+        self.mcp.configure_runtime(profile="full", allow_launch=True, recipes=True, recipes_dir=str(self.recipes_dir), read_only=False, disable_tools=set())
+        self.assertEqual(len(self.mcp.get_active_tools()), 16)
 
     def test_crud_dry_run_param_substitution_expect_process_and_live_run(self):
         ok0, m0 = self._call({"mode": "list"})
@@ -281,7 +296,17 @@ class TestRecipesV310(unittest.TestCase):
     def test_enforces_disable_tools_read_only_and_strict_bool_types(self):
         self._call({"mode": "save", "name": "mut_rec", "steps": [{"action": "key", "combo": "Ctrl+S"}]})
         self._call({"mode": "save", "name": "type_uia", "steps": [{"action": "type", "text": "hi", "uia_index": 2}]})
+        self._call({"mode": "save", "name": "launch_rec", "steps": [{"action": "launch", "exe": "notepad.exe"}]})
         self._call({"mode": "save", "name": "ro_rec", "steps": [{"action": "status"}, {"action": "sleep", "ms": 10}]})
+
+        # Launch recipe step is blocked by default unless --allow-launch is opted in
+        ok_ldef, m_ldef = self._call({"mode": "run", "name": "launch_rec", "dry_run": True})
+        self.assertFalse(ok_ldef)
+        self.assertEqual(m_ldef["error_code"], "tool_disabled")
+        self.mcp.configure_runtime(profile="full", allow_launch=True, recipes=True, recipes_dir=str(self.recipes_dir), disable_tools=set(), read_only=False)
+        ok_lopt, m_lopt = self._call({"mode": "run", "name": "launch_rec", "dry_run": True})
+        self.assertTrue(ok_lopt, m_lopt)
+        self.mcp.configure_runtime(profile="full", allow_launch=False, recipes=True, recipes_dir=str(self.recipes_dir), disable_tools=set(), read_only=False)
 
         # Strict _as_bool rejects string "false" (never bool("false") == True)
         for bad_args in (
@@ -351,23 +376,25 @@ class TestRecipesV310(unittest.TestCase):
             }}),
         ]) + "\n"
         p = subprocess.run(
-            [sys.executable, str(MCP_PATH), "--local", "--recipes", "--recipes-dir", str(self.recipes_dir)],
+            [sys.executable, str(MCP_PATH), "--local", "--profile", "full", "--recipes", "--recipes-dir", str(self.recipes_dir)],
             input=reqs,
             capture_output=True,
             text=True,
             check=True,
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
-        self.assertEqual(len(lines[1]["result"]["tools"]), 16)
+        self.assertEqual(len(lines[1]["result"]["tools"]), 15)
         self.assertFalse(lines[2]["result"]["isError"])
         dry_meta = json.loads(lines[3]["result"]["content"][0]["text"])
         self.assertEqual(dry_meta["batch"]["expect_process"], "notepad")
         self.assertEqual(dry_meta["batch"]["steps"][0]["text"], "ok")
 
-        # Also test WIN_SSH_GUI_RECIPES=1 env var
+        # Also test WIN_SSH_GUI_RECIPES=1 env var (default profile 7 + 1 = 8 tools)
         env = dict(os.environ)
         env["WIN_SSH_GUI_RECIPES"] = "1"
         env["WIN_SSH_GUI_RECIPES_DIR"] = str(self.recipes_dir)
+        env.pop("SKYDESK_ALLOW_LAUNCH", None)
+        env.pop("WIN_SSH_GUI_ALLOW_LAUNCH", None)
         p2 = subprocess.run(
             [sys.executable, str(MCP_PATH), "--local"],
             input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
@@ -377,7 +404,7 @@ class TestRecipesV310(unittest.TestCase):
             env=env,
         )
         t_names = [t["name"] for t in json.loads(p2.stdout.strip())["result"]["tools"]]
-        self.assertEqual(len(t_names), 16)
+        self.assertEqual(len(t_names), 8)
         self.assertIn("win_gui_recipe", t_names)
 
     def test_exact_placeholder_preserves_native_types_and_hardening_guards(self):

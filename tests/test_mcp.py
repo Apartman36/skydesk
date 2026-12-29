@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v5.2.0 frontier/local-sgr profiles, win_gui_launch, notifications/cancelled, tray UI & read_only_mode schema/flags, modular MCP, realtime profile, sticky ROI, frame-diff gating, UIA list dedup, parallel per-target dispatch, opt-in UIA cache/diff, active_window shot inheritance, SoM JSON diet, --targets, coord_space='shot'|'norm1000', --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v5.2.1 Codex server/discover -32601 fix, opt-in --allow-launch, 2-profile default/full simplification + --fast + silent aliases, universal non_editable_element guard, notifications/cancelled, tray UI & read_only_mode, sticky ROI, frame-diff gating, UIA list dedup, parallel per-target dispatch, opt-in UIA cache/diff, active_window shot inheritance, SoM JSON diet, --targets, coord_space='shot'|'norm1000', --recipes, --auto-init & Glama TDQS schemas)."""
 import base64
 import importlib.util
 import json
@@ -81,8 +81,10 @@ class TestMcpServerV20(unittest.TestCase):
             self.mcp._CLI_MOD.close_persistent_connection()
 
     def test_version_15_tools_annotations_and_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "5.2.0")
+        self.assertEqual(self.mcp.VERSION, "5.2.1")
         self.assertEqual(len(self.mcp.TOOLS), 15)
+        self.assertEqual(len(self.mcp.get_active_tools()), 14)
+        self.assertNotIn("win_gui_launch", {t["name"] for t in self.mcp.get_active_tools()})
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
         for t in self.mcp.TOOLS:
@@ -210,12 +212,16 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertEqual(sent[3]["if_changed_from"], "0123456789abcdef")
 
     def test_policy_controls_read_only_has_5_tools_including_wait_for(self):
-        self.mcp.configure_runtime(read_only=True)
+        self.mcp.configure_runtime(profile="full", read_only=True)
         ro_names = {t["name"] for t in self.mcp.get_active_tools()}
         self.assertEqual(ro_names, {"win_gui_ping", "win_gui_status", "win_gui_shot", "win_gui_uia", "win_gui_wait_for"})
         ok_click, blocks = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
         self.assertFalse(ok_click)
         self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "tool_disabled")
+
+        # Default profile + read-only exposes 2 read-only tools (status + shot)
+        self.mcp.configure_runtime(profile="default", read_only=True)
+        self.assertEqual({t["name"] for t in self.mcp.get_active_tools()}, {"win_gui_status", "win_gui_shot"})
 
     def test_batch_enforces_disable_tools_blocks_shutdown_and_nested_batch(self):
         self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_clipboard,win_gui_key")
@@ -237,8 +243,8 @@ class TestMcpServerV20(unittest.TestCase):
             {"WIN_SSH_GUI_READ_ONLY": "1", "WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE": "1", "WIN_SSH_GUI_DISABLE_TOOLS": "win_gui_click"},
             clear=False,
         ):
-            self.mcp.configure_runtime(read_only=False, disable_tools=set(), require_active_console=False)
-            self.assertEqual(len(self.mcp.get_active_tools()), 15)
+            self.mcp.configure_runtime(profile="full", read_only=False, disable_tools=set(), require_active_console=False, allow_launch=False)
+            self.assertEqual(len(self.mcp.get_active_tools()), 14)
             cli = self.mcp._get_cli_module()
             sent = []
             with mock.patch.object(cli, "send_request", side_effect=lambda cfg, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
@@ -307,6 +313,8 @@ class TestMcpServerV20(unittest.TestCase):
                         sys.executable,
                         str(MCP_PATH),
                         "--local",
+                        "--profile",
+                        "full",
                         "--gui-port",
                         str(srv.port),
                         "--token-file",
@@ -322,11 +330,11 @@ class TestMcpServerV20(unittest.TestCase):
                 by_id = {obj["id"]: obj for obj in lines if obj.get("id") is not None}
                 null_id_errs = [obj for obj in lines if obj.get("id") is None]
                 self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-03-26")
-                self.assertEqual(by_id[1]["result"]["serverInfo"]["version"], "5.2.0")
+                self.assertEqual(by_id[1]["result"]["serverInfo"]["version"], "5.2.1")
                 self.assertIn("instructions", by_id[1]["result"])
                 self.assertIn("shot_rect", by_id[1]["result"]["instructions"])
                 self.assertEqual(by_id[2]["result"], {})
-                self.assertEqual(len(by_id[3]["result"]["tools"]), 15)
+                self.assertEqual(len(by_id[3]["result"]["tools"]), 14)
                 # Protocol gating: 2025-03-26 omits structuredContent/outputSchema; 2025-06-18+ emits structuredContent on non-image tools
                 self.assertNotIn("structuredContent", by_id[4]["result"])
                 self.assertEqual(json.loads(by_id[4]["result"]["content"][0]["text"])["action"], "ping")
@@ -344,17 +352,29 @@ class TestMcpServerV20(unittest.TestCase):
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
         ]) + "\n"
-        p = subprocess.run(
+        p_def = subprocess.run(
             [sys.executable, str(MCP_PATH), "--local", "--gui-port", "19999", "--read-only"],
             input=reqs,
             capture_output=True,
             text=True,
             check=True,
         )
-        lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
-        self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "5.2.0")
-        self.assertEqual(len(lines[1]["result"]["tools"]), 5)
+        lines_def = [json.loads(line) for line in p_def.stdout.strip().splitlines()]
+        self.assertEqual(len(lines_def), 2)
+        self.assertEqual(lines_def[0]["result"]["serverInfo"]["version"], "5.2.1")
+        self.assertEqual(len(lines_def[1]["result"]["tools"]), 2)
+
+        p_full = subprocess.run(
+            [sys.executable, str(MCP_PATH), "--local", "--profile", "full", "--gui-port", "19999", "--read-only"],
+            input=reqs,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines_full = [json.loads(line) for line in p_full.stdout.strip().splitlines()]
+        self.assertEqual(len(lines_full), 2)
+        self.assertEqual(lines_full[0]["result"]["serverInfo"]["version"], "5.2.1")
+        self.assertEqual(len(lines_full[1]["result"]["tools"]), 5)
 
     def test_strict_validators_reject_bool_as_int_and_invalid_rects(self):
         bad_cases = [
@@ -513,7 +533,7 @@ class TestMcpServerV20(unittest.TestCase):
                     self.assertIn("Invalid arguments", json.loads(blocks[0]["text"])["error"])
 
     def test_batch_allows_sleep_even_when_other_tools_disabled(self):
-        self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_clipboard,win_gui_key")
+        self.mcp.configure_runtime(profile="full", read_only=False, disable_tools="win_gui_clipboard,win_gui_key")
         cli = self.mcp._get_cli_module()
         sent = []
         with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
@@ -530,7 +550,7 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertIs(sent[0]["require_active_console"], True)
 
     def test_env_policy_vars_apply_when_runtime_opts_unset(self):
-        self.mcp.configure_runtime(read_only=None, disable_tools=None, require_active_console=None)
+        self.mcp.configure_runtime(profile="full", read_only=None, disable_tools=None, require_active_console=None)
         with mock.patch.dict(
             "os.environ",
             {"WIN_SSH_GUI_DISABLE_TOOLS": "win_gui_clipboard", "WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE": "1"},
@@ -538,7 +558,7 @@ class TestMcpServerV20(unittest.TestCase):
         ):
             active = {t["name"] for t in self.mcp.get_active_tools()}
             self.assertNotIn("win_gui_clipboard", active)
-            self.assertEqual(len(active), 14)
+            self.assertEqual(len(active), 13)
             cli = self.mcp._get_cli_module()
             sent = []
             with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
@@ -606,12 +626,18 @@ class TestMcpServerV20(unittest.TestCase):
 
     def test_v21_initialize_instructions_and_protocol_2025_11_25(self):
         req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}) + "\n"
-        p = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=req, capture_output=True, text=True, check=True)
+        p = subprocess.run([sys.executable, str(MCP_PATH), "--local", "--profile", "full"], input=req, capture_output=True, text=True, check=True)
         res = json.loads(p.stdout.strip())["result"]
         self.assertEqual(res["protocolVersion"], "2025-11-25")
         instr = res["instructions"]
         for tok in ("shot_rect", "expected_layout_hash", "win_gui_wait_for", "stale_layout", "target_elevated"):
             self.assertIn(tok, instr)
+
+        p_def = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=req, capture_output=True, text=True, check=True)
+        res_def = json.loads(p_def.stdout.strip())["result"]
+        self.assertEqual(res_def["protocolVersion"], "2025-11-25")
+        for tok in ("coord_space='shot'", "win_gui_drag_scroll", "target_self_blocked", "target_elevated"):
+            self.assertIn(tok, res_def["instructions"])
 
     def test_v21_all_tools_have_bounds_enums_and_concise_descriptions(self):
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
@@ -875,19 +901,21 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertTrue(p_schema.get("description"), f"win_gui_batch.steps.{p_name} missing description")
 
     def test_v300_profile_core_7_tools_and_batch_steps(self):
-        expected_core = {
+        expected_default = {
             "win_gui_status", "win_gui_shot", "win_gui_click",
-            "win_gui_type", "win_gui_key", "win_gui_focus", "win_gui_batch",
+            "win_gui_type", "win_gui_key", "win_gui_focus", "win_gui_drag_scroll",
         }
-        self.assertEqual(set(self.mcp.CORE_PROFILE_TOOLS), expected_core)
+        self.assertEqual(set(self.mcp.CORE_PROFILE_TOOLS), expected_default)
 
+        # --profile core is a silent backward-compatible alias for --profile default (7 lean tools)
         self.mcp.configure_runtime(profile="core")
         core_tools = self.mcp.get_active_tools()
-        self.assertEqual({t["name"] for t in core_tools}, expected_core)
-        core_chars = len(json.dumps(core_tools, separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
-        self.assertLessEqual(core_chars, 8800, f"Core profile size={core_chars} exceeds ~2.2K tokens")
+        self.assertEqual({t["name"] for t in core_tools}, expected_default)
+        core_chars = len(json.dumps(core_tools, separators=(",", ":"))) + len(self.mcp.get_server_instructions())
+        self.assertLessEqual(core_chars, 5500, f"Default/core profile size={core_chars} exceeds ~1.35K tokens")
 
-        # win_gui_batch under --profile core must still permit wait_for / scroll / clipboard steps
+        # win_gui_batch under --profile full must permit wait_for / scroll / clipboard steps
+        self.mcp.configure_runtime(profile="full")
         cli = self.mcp._get_cli_module()
         sent = []
         with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
@@ -900,18 +928,18 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertTrue(ok_b)
         self.assertEqual(sent[0]["action"], "batch")
 
-        # --profile core + --read-only exposes only the 2 read-only core tools
+        # --profile core + --read-only exposes only the 2 read-only default tools
         self.mcp.configure_runtime(profile="core", read_only=True)
         self.assertEqual({t["name"] for t in self.mcp.get_active_tools()}, {"win_gui_status", "win_gui_shot"})
 
-        # End-to-end stdio JSON-RPC check for --profile core
+        # End-to-end stdio JSON-RPC check for --profile core alias
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
         ]) + "\n"
         p = subprocess.run([sys.executable, str(MCP_PATH), "--local", "--profile", "core"], input=reqs, capture_output=True, text=True, check=True)
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
-        self.assertEqual({t["name"] for t in lines[1]["result"]["tools"]}, expected_core)
+        self.assertEqual({t["name"] for t in lines[1]["result"]["tools"]}, expected_default)
 
     def test_v300_auto_init_once_thread_safe_and_respects_boundaries(self):
         parser = self.mcp.build_arg_parser()
@@ -1401,33 +1429,46 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertEqual(data["batch"]["steps"], [{"action": "key", "combo": "Ctrl+t"}])
 
     def test_v330_targets_zero_overhead_when_omitted(self):
-        env_clean = {k: v for k, v in os.environ.items() if k != "WIN_SSH_GUI_TARGETS"}
+        env_clean = {k: v for k, v in os.environ.items() if not k.startswith(("WIN_SSH_GUI_", "SKYDESK_"))}
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
             json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "win_gui_targets", "arguments": {}}}),
         ]) + "\n"
-        p_full = subprocess.run([sys.executable, str(MCP_PATH)], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
+        # Default profile (omitted --profile) gives 7 lean tools with zero target overhead
+        p_def = subprocess.run([sys.executable, str(MCP_PATH)], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
+        lines_def = [json.loads(l) for l in p_def.stdout.strip().splitlines()]
+        tools_def = lines_def[1]["result"]["tools"]
+        def_chars = len(json.dumps(tools_def, separators=(",", ":"))) + len(lines_def[0]["result"]["instructions"])
+        self.assertEqual(len(tools_def), 7)
+        self.assertLessEqual(def_chars, 5500)
+        for t in tools_def:
+            self.assertNotIn("target", t["inputSchema"].get("properties", {}))
+            self.assertNotEqual(t["name"], "win_gui_targets")
+        self.assertEqual(lines_def[2]["error"]["code"], -32602)
+
+        # Full profile gives 14 tools (15 with --allow-launch) with zero target overhead
+        p_full = subprocess.run([sys.executable, str(MCP_PATH), "--profile", "full"], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
         lines_full = [json.loads(l) for l in p_full.stdout.strip().splitlines()]
         tools_full = lines_full[1]["result"]["tools"]
         instr_full = lines_full[0]["result"]["instructions"]
-        self.assertEqual(len(tools_full), 15)
-        self.assertEqual(tools_full, self.mcp.TOOLS)
+        self.assertEqual(len(tools_full), 14)
+        self.assertEqual(tools_full, [t for t in self.mcp.TOOLS if t["name"] != "win_gui_launch"])
         full_chars = len(json.dumps(tools_full, separators=(",", ":"))) + len(instr_full)
-        self.assertLessEqual(full_chars, 19000)
+        self.assertLessEqual(full_chars, 18500)
         for t in tools_full:
             self.assertNotIn("target", t["inputSchema"].get("properties", {}))
             self.assertNotEqual(t["name"], "win_gui_targets")
         # Calling win_gui_targets when --targets is off fails with JSON-RPC -32602
         self.assertEqual(lines_full[2]["error"]["code"], -32602)
 
-        # Core profile also has zero target overhead and stays within tight budget
+        # Core alias also has zero target overhead and stays within default lean budget
         p_core = subprocess.run([sys.executable, str(MCP_PATH), "--profile", "core"], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
         lines_core = [json.loads(l) for l in p_core.stdout.strip().splitlines()]
         tools_core = lines_core[1]["result"]["tools"]
         core_chars = len(json.dumps(tools_core, separators=(",", ":"))) + len(lines_core[0]["result"]["instructions"])
         self.assertEqual(len(tools_core), 7)
-        self.assertLessEqual(core_chars, 9000)
+        self.assertLessEqual(core_chars, 5500)
 
         # Explicitly passing target= when --targets is off fails closed with unknown_target
         cli = self.mcp._get_cli_module()
@@ -1471,7 +1512,7 @@ class TestMcpServerV20(unittest.TestCase):
             with mock.patch.dict(os.environ, {"WIN_SSH_GUI_TARGETS": str(targets_file)}, clear=False):
                 self.mcp.configure_runtime(profile="full", read_only=False, recipes=False, disable_tools=set(), targets=None)
                 tools_full = self.mcp.get_active_tools()
-                self.assertEqual(len(tools_full), 16)
+                self.assertEqual(len(tools_full), 15)
                 names = [t["name"] for t in tools_full]
                 self.assertIn("win_gui_targets", names)
                 for t in tools_full:
@@ -1510,7 +1551,7 @@ class TestMcpServerV20(unittest.TestCase):
                 self.assertEqual(by_name["local-vm"]["mode"], "local")
                 self.assertEqual(by_name["local-vm"]["gui_port"], 18811)
 
-            # Profile core + read-only + recipes + disable-tools interactions
+            # Profile default (and alias core) + read-only + recipes + disable-tools interactions
             self.mcp.configure_runtime(profile="core", targets=str(targets_file))
             self.assertEqual(len(self.mcp.get_active_tools()), 8)
 
@@ -1520,12 +1561,12 @@ class TestMcpServerV20(unittest.TestCase):
 
             self.mcp.configure_runtime(profile="full", recipes=True, targets=str(targets_file))
             rec_tools = {t["name"]: t for t in self.mcp.get_active_tools()}
-            self.assertEqual(len(rec_tools), 17)
+            self.assertEqual(len(rec_tools), 16)
             self.assertIn("target", rec_tools["win_gui_recipe"]["inputSchema"]["properties"])
             self.assertNotIn("target", self.mcp.RECIPE_TOOL["inputSchema"]["properties"])
 
             self.mcp.configure_runtime(profile="full", disable_tools="win_gui_targets", targets=str(targets_file))
-            self.assertEqual(len(self.mcp.get_active_tools()), 15)
+            self.assertEqual(len(self.mcp.get_active_tools()), 14)
             ok_dis, b_dis = self.mcp.dispatch_tool("win_gui_targets", {})
             self.assertFalse(ok_dis)
             self.assertEqual(json.loads(b_dis[0]["text"])["error_code"], "tool_disabled")
@@ -1779,7 +1820,7 @@ class TestMcpServerV20(unittest.TestCase):
 
         cli = self.mcp._get_cli_module()
         sent = []
-        self.mcp.configure_runtime(profile="core")
+        self.mcp.configure_runtime(profile="core", elements_format="json")
         with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), agent_resp)[1]):
             ok, blocks = self.mcp.dispatch_tool("win_gui_shot", {"active_window": True, "annotate": True})
             ok_custom, _ = self.mcp.dispatch_tool("win_gui_shot", {"annotate": True, "annotate_max": 25})
@@ -1840,9 +1881,9 @@ class TestMcpServerV20(unittest.TestCase):
                 self.assertEqual(json.loads(b_b[0]["text"])["error_code"], "invalid_argument")
 
     def test_v340_batch_drag_fail_closed_in_screen_and_shot_and_core_legend(self):
-        self.mcp.configure_runtime(profile="core")
-        core_by_name = {t["name"]: t for t in self.mcp.get_active_tools()}
-        batch_desc = core_by_name["win_gui_batch"]["description"]
+        self.mcp.configure_runtime(profile="full")
+        full_by_name = {t["name"]: t for t in self.mcp.get_active_tools()}
+        batch_desc = full_by_name["win_gui_batch"]["description"]
         for tok in ("drag:{x1,y1,x2,y2}", "scroll:{x,y,delta}", "key:{combo}"):
             self.assertIn(tok, batch_desc)
 
@@ -2149,7 +2190,7 @@ class TestMcpServerV20(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            self.mcp.configure_runtime(targets=str(tf), read_only=False, disable_tools=set())
+            self.mcp.configure_runtime(profile="full", targets=str(tf), read_only=False, disable_tools=set())
             sent = []
 
             def fake_send(_cfg, payload, **kw):
@@ -2171,19 +2212,25 @@ class TestMcpServerV20(unittest.TestCase):
 
     def test_v4_mcp_schema_char_budgets_preserved(self):
         budgets = (
-            ("full", 15, 19000),
-            ("core", 7, 9000),
-            ("realtime", 6, 8000),
-            ("frontier", 7, 4500),
-            ("local-sgr", 7, 5500),
+            ("default", False, 7, 5400),
+            ("default", True, 8, 6000),
+            ("full", False, 14, 18500),
+            ("full", True, 15, 19000),
+            ("core", False, 7, 5400),
+            ("realtime", False, 7, 5500),
+            ("frontier", False, 7, 5400),
+            ("local-sgr", False, 7, 5400),
         )
-        for prof, exp_count, max_chars in budgets:
-            with self.subTest(profile=prof):
-                self.mcp.configure_runtime(profile=prof, recipes=False, targets="", read_only=False, disable_tools=set(), human=None)
+        for prof, allow_launch, exp_count, max_chars in budgets:
+            with self.subTest(profile=prof, allow_launch=allow_launch):
+                self.mcp.configure_runtime(
+                    profile=prof, allow_launch=allow_launch, recipes=False, targets="",
+                    read_only=False, disable_tools=set(), human=None,
+                )
                 active = self.mcp.get_active_tools()
                 self.assertEqual(len(active), exp_count)
                 chars = len(json.dumps(active, separators=(",", ":"))) + len(self.mcp.get_server_instructions())
-                self.assertLessEqual(chars, max_chars, f"{prof} budget exceeded: {chars} > {max_chars}")
+                self.assertLessEqual(chars, max_chars, f"{prof} (launch={allow_launch}) budget exceeded: {chars} > {max_chars}")
 
     def test_human_param_schema_defaults_overrides_validation_and_timeouts(self):
         expected_human_tools = {
@@ -2259,7 +2306,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertNotIn("human", sent[1])
 
             # Explicit configure_runtime(human="off") overrides WIN_SSH_GUI_HUMAN
-            self.mcp.configure_runtime(human="off")
+            self.mcp.configure_runtime(profile="full", human="off")
             sent2 = []
             with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent2.append(dict(p)), {"ok": True})[1]):
                 ok3, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
@@ -2267,7 +2314,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertNotIn("human", sent2[0])
 
             # Explicit configure_runtime(human="natural") sets default for all calls
-            self.mcp.configure_runtime(human="natural")
+            self.mcp.configure_runtime(profile="full", human="natural")
             sent3 = []
             with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent3.append(dict(p)), {"ok": True})[1]):
                 ok4, _ = self.mcp.dispatch_tool("win_gui_key", {"combo": "Enter"})
@@ -2276,14 +2323,14 @@ class TestMcpServerV20(unittest.TestCase):
 
         # Explicit --human ('off' or 'natural') cleanly overrides an invalid WIN_SSH_GUI_HUMAN env var
         with mock.patch.dict(os.environ, {"WIN_SSH_GUI_HUMAN": "turbo"}, clear=False):
-            self.mcp.configure_runtime(human="off")
+            self.mcp.configure_runtime(profile="full", human="off")
             sent_o = []
             with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_o.append(dict(p)), {"ok": True})[1]):
                 ok_o, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
             self.assertTrue(ok_o)
             self.assertNotIn("human", sent_o[0])
 
-            self.mcp.configure_runtime(human="natural")
+            self.mcp.configure_runtime(profile="full", human="natural")
             sent_n = []
             with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_n.append(dict(p)), {"ok": True})[1]):
                 ok_n, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
@@ -2291,15 +2338,15 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertEqual(sent_n[0]["human"], "natural")
 
             # Without explicit runtime override, invalid WIN_SSH_GUI_HUMAN fails closed
-            self.mcp.configure_runtime(human=None)
+            self.mcp.configure_runtime(profile="full", human=None)
             ok_bad_env, blocks_bad_env = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
             self.assertFalse(ok_bad_env)
             self.assertEqual(json.loads(blocks_bad_env[0]["text"])["error_code"], "invalid_argument")
 
         # Strict validation rejects bad human values on tool call, batch step, configure_runtime, and env
-        self.mcp.configure_runtime(human=None)
         with self.assertRaises(ValueError):
-            self.mcp.configure_runtime(human="turbo")
+            self.mcp.configure_runtime(profile="full", human="turbo")
+        self.mcp.configure_runtime(profile="full", human=None)
         for tool_name, bad_args in (
             ("win_gui_click", {"x": 1, "y": 2, "human": "turbo"}),
             ("win_gui_click", {"x": 1, "y": 2, "human": ""}),
@@ -2341,7 +2388,7 @@ class TestMcpServerV20(unittest.TestCase):
                 "beta": {"config": "sub.json"},
                 "gamma": {"local": True, "gui_port": 18823},
             }), encoding="utf-8")
-            self.mcp.configure_runtime(targets=str(tf), human=None)
+            self.mcp.configure_runtime(profile="full", targets=str(tf), human=None)
             sent_t = []
             with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_t.append(dict(p)), {"ok": True})[1]):
                 self.assertTrue(self.mcp.dispatch_tool("win_gui_click", {"x": 1, "y": 2, "target": "alpha"})[0])
@@ -2396,7 +2443,7 @@ class TestMcpServerV20(unittest.TestCase):
                     ]) + "\n"
                     t_start = time.monotonic()
                     p = subprocess.run(
-                        [sys.executable, str(MCP_PATH), "--targets", str(tf)],
+                        [sys.executable, str(MCP_PATH), "--profile", "full", "--targets", str(tf)],
                         input=reqs,
                         capture_output=True,
                         text=True,
@@ -2799,11 +2846,11 @@ class TestMcpServerV20(unittest.TestCase):
     def test_v500_realtime_profile_tools_wait_zero_sticky_roi_and_diff_gating(self):
         expected_rt = {
             "win_gui_shot", "win_gui_focus", "win_gui_click",
-            "win_gui_type", "win_gui_key", "win_gui_batch",
+            "win_gui_type", "win_gui_key", "win_gui_drag_scroll", "win_gui_status",
         }
         self.assertEqual(set(self.mcp.REALTIME_PROFILE_TOOLS), expected_rt)
 
-        # Subprocess JSON-RPC check with --profile realtime --region --if-changed-from auto
+        # Subprocess JSON-RPC check with --profile realtime (alias for default + --fast) --region --if-changed-from auto
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
@@ -2816,11 +2863,11 @@ class TestMcpServerV20(unittest.TestCase):
             check=True,
         )
         lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
-        self.assertEqual(lines[0]["result"]["instructions"], self.mcp.SERVER_INSTRUCTIONS_REALTIME)
+        self.assertEqual(lines[0]["result"]["instructions"], self.mcp.SERVER_INSTRUCTIONS_FAST)
         rt_tools = lines[1]["result"]["tools"]
         self.assertEqual({t["name"] for t in rt_tools}, expected_rt)
 
-        # In-process realtime behavior: wait_ms=0 default, sticky ROI, diff_bbox=True, auto if_changed_from
+        # In-process realtime/fast behavior: wait_ms=0 default, sticky ROI, diff_bbox=True, auto if_changed_from
         self.mcp.configure_runtime(profile="realtime", region="100,120,800,600", if_changed_from="auto")
         cli = self.mcp._get_cli_module()
         sent = []
@@ -2855,7 +2902,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertTrue(ok2)
             self.assertEqual(sent[1]["if_changed_from"], "aaaaaaaaaaaaaaaa")
 
-            # Explicit region updates sticky ROI in realtime mode; fused want_shot inherits it via shot_region
+            # Explicit region updates sticky ROI in fast/realtime mode; fused want_shot inherits it via shot_region
             ok3, _ = self.mcp.dispatch_tool("win_gui_shot", {"region": [50, 60, 400, 300]})
             self.assertTrue(ok3)
             self.assertEqual(sent[2]["region"], [50, 60, 400, 300])
@@ -2868,12 +2915,13 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertEqual(sent[3]["quality"], 60)
             self.assertIs(sent[3]["diff_bbox"], True)
 
-            # type, key, and batch steps default wait_ms=0 in realtime profile
+            # type, key, and batch steps default wait_ms=0 in fast/realtime mode
             self.assertTrue(self.mcp.dispatch_tool("win_gui_type", {"text": "cat"})[0])
             self.assertEqual(sent[4]["wait_ms"], 0)
             self.assertTrue(self.mcp.dispatch_tool("win_gui_key", {"combo": "Enter"})[0])
             self.assertEqual(sent[5]["wait_ms"], 0)
             self.assertTrue(self.mcp.dispatch_tool("win_gui_batch", {
+                "coord_space": "screen",
                 "steps": [
                     {"action": "click", "x": 10, "y": 20},
                     {"action": "type", "text": "dog", "wait_ms": 50},
@@ -3123,11 +3171,12 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertTrue(ok_u)
             self.assertEqual(sent_b[-1]["depth"], 14)
 
-        # Realtime batch want_shot inherits max_width=960, quality=60, diff_bbox=True, shot_region
+        # Realtime/fast batch want_shot inherits max_width=960, quality=60, diff_bbox=True, shot_region
         self.mcp.configure_runtime(profile="realtime", region="50,60,700,500")
         sent_rt = []
         with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_rt.append(dict(p)) or {"ok": True, "action": p["action"]})):
             ok_rt, _ = self.mcp.dispatch_tool("win_gui_batch", {
+                "coord_space": "screen",
                 "steps": [
                     {"action": "click", "x": 100, "y": 100, "want_shot": True},
                     {"action": "wait_for", "frame_change": True, "want_shot": True},
@@ -3317,8 +3366,8 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertTrue(self.mcp.dispatch_tool("win_gui_click", {"x": 100, "y": 50, "coord_space": "shot"})[0])
         self.assertEqual((sent[-1]["x"], sent[-1]["y"]), (200, 100))
 
-        # 3. annotate_max sync (explicit 80 in core not clipped to 40, batch want_shot+annotate gets 40, click_uia forwards annotate_max, realtime keeps explicit shot_max_width)
-        self.mcp.configure_runtime(profile="core")
+        # 3. annotate_max sync (explicit 80 in default/core not clipped to 40, batch want_shot+annotate gets 40, click_uia forwards annotate_max, realtime keeps explicit shot_max_width)
+        self.mcp.configure_runtime(profile="core", elements_format="json")
         elems_80 = [{"index": i + 1, "role": "Button", "name": f"B{i}", "rect": [0, i * 10, 40, 10]} for i in range(80)]
         sent_am = []
         with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_am.append(dict(p)) or {"ok": True, "action": p["action"], "annotated": True, "elements": list(elems_80)})):
@@ -3335,6 +3384,7 @@ class TestMcpServerV20(unittest.TestCase):
         sent_rt = []
         with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_rt.append(dict(p)) or {"ok": True, "action": p["action"]})):
             ok_rt, _ = self.mcp.dispatch_tool("win_gui_batch", {
+                "coord_space": "screen",
                 "steps": [
                     {"action": "click", "x": 10, "y": 20, "want_shot": True, "shot_annotate": True, "shot_max_width": 640},
                 ],
@@ -3346,7 +3396,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertNotIn("max_width", st0)
 
     def test_skydesk_env_vars_and_server_info_branding(self):
-        # 1. initialize returns serverInfo.name == "skydesk" while preserving all 14 win_gui_* tool names
+        # 1. initialize returns serverInfo.name == "skydesk" (5.2.1), default profile has 7 lean tools, full has 14
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
@@ -3365,15 +3415,27 @@ class TestMcpServerV20(unittest.TestCase):
             lines[0]["result"]["serverInfo"],
             {
                 "name": "skydesk",
-                "version": "5.2.0",
+                "version": "5.2.1",
                 "title": "SkyDesk",
                 "description": "Native Windows 10/11 GUI automation bridge",
                 "websiteUrl": "https://github.com/Apartman36/skydesk",
             },
         )
         names = [t["name"] for t in lines[1]["result"]["tools"]]
-        self.assertEqual(len(names), 15)
+        self.assertEqual(len(names), 7)
         self.assertTrue(all(n.startswith("win_gui_") for n in names))
+
+        p_full = subprocess.run(
+            [sys.executable, str(MCP_PATH), "--profile", "full"],
+            input=reqs,
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env_clean,
+        )
+        full_names = [t["name"] for t in [json.loads(l) for l in p_full.stdout.strip().splitlines()][1]["result"]["tools"]]
+        self.assertEqual(len(full_names), 14)
+        self.assertTrue(all(n.startswith("win_gui_") for n in full_names))
 
         # 2. SKYDESK_* env vars work and override legacy WIN_SSH_GUI_* in MCP runtime
         clear_env = {k: "" for k in os.environ if k.startswith(("SKYDESK_", "WIN_SSH_GUI_"))}
@@ -3390,7 +3452,8 @@ class TestMcpServerV20(unittest.TestCase):
             "SKYDESK_RECIPES": "1",
         }, clear=False):
             self.mcp.configure_runtime()
-            self.assertEqual(self.mcp._get_profile(), "realtime")
+            self.assertEqual(self.mcp._get_profile(), "default")
+            self.assertTrue(self.mcp._is_fast())
             self.assertEqual(self.mcp._get_default_region(), [10, 20, 800, 600])
             self.assertEqual(self.mcp._get_default_if_changed_from(), "auto")
             self.assertTrue(self.mcp._is_read_only())
@@ -3406,7 +3469,8 @@ class TestMcpServerV20(unittest.TestCase):
             "WIN_SSH_GUI_HUMAN": "natural",
         }, clear=False):
             self.mcp.configure_runtime()
-            self.assertEqual(self.mcp._get_profile(), "core")
+            self.assertEqual(self.mcp._get_profile(), "default")
+            self.assertFalse(self.mcp._is_fast())
             self.assertIn("win_gui_key", self.mcp._get_disabled_tools())
             self.assertEqual(self.mcp._resolve_human_arg({}), "natural")
 
@@ -3594,53 +3658,37 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertEqual(lines[1]["result"], {})
 
     def test_v520_profiles_frontier_and_local_sgr_schemas_norm1000_and_drag_scroll(self):
-        # 1. Exact tool lists, read-only lists, and tight schema budgets
-        self.mcp.configure_runtime(profile="frontier", read_only=False, recipes=False, targets="", disable_tools=set())
-        fr_tools = self.mcp.get_active_tools()
-        self.assertEqual(
-            {t["name"] for t in fr_tools},
-            {"win_gui_shot", "win_gui_click", "win_gui_type", "win_gui_key", "win_gui_focus", "win_gui_launch", "win_gui_status"},
-        )
-        fr_chars = len(json.dumps(fr_tools, separators=(",", ":"))) + len(self.mcp.get_server_instructions())
-        self.assertLessEqual(fr_chars, 4500)
-        self.assertTrue(all("outputSchema" not in t for t in fr_tools))
-        for t in fr_tools:
-            ann = t.get("annotations", {})
-            self.assertIsInstance(ann.get("readOnlyHint"), bool, f"frontier.{t['name']} missing readOnlyHint")
-            self.assertIsInstance(ann.get("destructiveHint"), bool, f"frontier.{t['name']} missing destructiveHint")
-            if t["name"] in ("win_gui_shot", "win_gui_status"):
-                self.assertTrue(ann["readOnlyHint"])
-                self.assertFalse(ann["destructiveHint"])
+        # 1. Exact default profile tool list (7 lean tools), legacy aliases, read-only list, and tight schema budget
+        expected_default = {
+            "win_gui_shot", "win_gui_click", "win_gui_type", "win_gui_key",
+            "win_gui_focus", "win_gui_drag_scroll", "win_gui_status",
+        }
+        for prof in ("default", "frontier", "local-sgr", "core"):
+            self.mcp.configure_runtime(profile=prof, read_only=False, recipes=False, targets="", disable_tools=set(), allow_launch=False)
+            tools = self.mcp.get_active_tools()
+            self.assertEqual({t["name"] for t in tools}, expected_default, f"profile={prof}")
+            chars = len(json.dumps(tools, separators=(",", ":"))) + len(self.mcp.get_server_instructions())
+            self.assertLessEqual(chars, 5400)
+            self.assertTrue(all("outputSchema" not in t for t in tools))
+            for t in tools:
+                ann = t.get("annotations", {})
+                self.assertIsInstance(ann.get("readOnlyHint"), bool, f"{prof}.{t['name']} missing readOnlyHint")
+                self.assertIsInstance(ann.get("destructiveHint"), bool, f"{prof}.{t['name']} missing destructiveHint")
+                # v5.2.1 ablation: NO forced 'reason' field on any tool
+                self.assertNotIn("reason", t["inputSchema"].get("required", []))
+                if t["name"] in ("win_gui_shot", "win_gui_status"):
+                    self.assertTrue(ann["readOnlyHint"])
+                    self.assertFalse(ann["destructiveHint"])
+                elif t["name"] == "win_gui_focus":
+                    self.assertIn("close", t["inputSchema"]["properties"]["state"]["enum"])
+                    self.assertTrue(ann["destructiveHint"])
+            self.assertIn("want_shot=true, shot_annotate=true", self.mcp.get_server_instructions())
 
-        self.mcp.configure_runtime(profile="frontier", read_only=True, recipes=False, targets="", disable_tools=set())
+        self.mcp.configure_runtime(profile="default", read_only=True, recipes=False, targets="", disable_tools=set())
         self.assertEqual({t["name"] for t in self.mcp.get_active_tools()}, {"win_gui_shot", "win_gui_status"})
 
-        self.mcp.configure_runtime(profile="local-sgr", read_only=False, recipes=False, targets="", disable_tools=set())
-        sgr_tools = self.mcp.get_active_tools()
-        self.assertEqual(
-            {t["name"] for t in sgr_tools},
-            {"win_gui_shot", "win_gui_click", "win_gui_type", "win_gui_key", "win_gui_focus", "win_gui_drag_scroll", "win_gui_launch"},
-        )
-        sgr_chars = len(json.dumps(sgr_tools, separators=(",", ":"))) + len(self.mcp.get_server_instructions())
-        self.assertLessEqual(sgr_chars, 5500)
-        self.assertIn("For dropdowns/menus pass want_shot=true, shot_annotate=true.", self.mcp.get_server_instructions())
-        for t in sgr_tools:
-            self.assertNotIn("outputSchema", t)
-            ann = t.get("annotations", {})
-            self.assertIsInstance(ann.get("readOnlyHint"), bool, f"local-sgr.{t['name']} missing readOnlyHint")
-            self.assertIsInstance(ann.get("destructiveHint"), bool, f"local-sgr.{t['name']} missing destructiveHint")
-            if t["name"] == "win_gui_shot":
-                self.assertTrue(ann["readOnlyHint"])
-                self.assertFalse(ann["destructiveHint"])
-            else:
-                self.assertIn("reason", t["inputSchema"].get("required", []))
-                self.assertEqual(next(iter(t["inputSchema"]["properties"])), "reason")
-
-        self.mcp.configure_runtime(profile="local-sgr", read_only=True, recipes=False, targets="", disable_tools=set())
-        self.assertEqual({t["name"] for t in self.mcp.get_active_tools()}, {"win_gui_shot"})
-
-        # 2. norm1000 coordinate mapping & bounds + local-sgr reason stripping + win_gui_drag_scroll
-        self.mcp.configure_runtime(profile="local-sgr", read_only=False, recipes=False, targets="", disable_tools=set())
+        # 2. norm1000 coordinate mapping & bounds + optional reason stripping + win_gui_drag_scroll
+        self.mcp.configure_runtime(profile="default", read_only=False, recipes=False, targets="", disable_tools=set())
         cli = self.mcp._get_cli_module()
         # No shot cached -> norm1000 fails closed with no_shot_context
         ok_ns, b_ns = self.mcp.dispatch_tool("win_gui_click", {"reason": "click btn", "x": 500, "y": 500, "coord_space": "norm1000"})
@@ -3660,35 +3708,36 @@ class TestMcpServerV20(unittest.TestCase):
         }
         sent = []
         with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), shot_resp if p["action"] == "shot" else {"ok": True})[1]):
-            self.assertTrue(self.mcp.dispatch_tool("win_gui_shot", {"reason": "observe screen"})[0])
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_shot", {})[0])
             self.assertTrue(self.mcp.dispatch_tool("win_gui_click", {"reason": "center click", "x": 500, "y": 500, "coord_space": "norm1000"})[0])
-            self.assertTrue(self.mcp.dispatch_tool("win_gui_drag_scroll", {"reason": "drag slider", "mode": "drag", "x1": 100, "y1": 100, "x2": 300, "y2": 200})[0])
-            self.assertTrue(self.mcp.dispatch_tool("win_gui_drag_scroll", {"reason": "scroll list", "mode": "scroll", "x": 250, "y": 250, "delta": -240})[0])
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_drag_scroll", {"mode": "drag", "x1": 100, "y1": 100, "x2": 300, "y2": 200})[0])
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_drag_scroll", {"mode": "scroll", "x": 250, "y": 250, "delta": -240, "want_shot": True, "shot_annotate": True})[0])
 
-        # norm1000 (500,500) on (-1000,200, 2000x1000) -> (0, 700), reason stripped
+        # norm1000 (500,500) on (-1000,200, 2000x1000) -> (0, 700), optional reason stripped
         self.assertNotIn("reason", sent[1])
         self.assertEqual((sent[1]["x"], sent[1]["y"]), (0, 700))
         self.assertEqual(sent[1]["expected_layout_hash"], "lh_sgr_1")
-        # local-sgr defaults coord_space='shot' (2.0x scale from (-1000, 200))
+        # default profile defaults coord_space='shot' (2.0x scale from (-1000, 200))
         self.assertEqual(sent[2]["action"], "drag")
         self.assertEqual((sent[2]["x1"], sent[2]["y1"], sent[2]["x2"], sent[2]["y2"]), (-800, 400, -400, 600))
-        self.assertNotIn("reason", sent[2])
         self.assertEqual(sent[3]["action"], "scroll")
         self.assertEqual((sent[3]["x"], sent[3]["y"], sent[3]["delta"]), (-500, 700, -240))
+        self.assertIs(sent[3]["want_shot"], True)
+        self.assertIs(sent[3]["annotate"], True)
 
         # Out-of-bounds norm1000 fails closed with point_off_screen
         for bx, by in ((-1, 500), (1001, 500), (500, -1), (500, 1001)):
-            ok_oob, b_oob = self.mcp.dispatch_tool("win_gui_click", {"reason": "oob", "x": bx, "y": by, "coord_space": "norm1000"})
+            ok_oob, b_oob = self.mcp.dispatch_tool("win_gui_click", {"x": bx, "y": by, "coord_space": "norm1000"})
             self.assertFalse(ok_oob)
             self.assertEqual(json.loads(b_oob[0]["text"])["error_code"], "point_off_screen")
 
         # win_gui_drag_scroll enforces --disable-tools win_gui_drag / win_gui_scroll
-        self.mcp.configure_runtime(profile="local-sgr", disable_tools="win_gui_drag")
-        ok_dd, b_dd = self.mcp.dispatch_tool("win_gui_drag_scroll", {"reason": "drag", "mode": "drag", "x1": 10, "y1": 10, "x2": 20, "y2": 20})
+        self.mcp.configure_runtime(profile="default", disable_tools="win_gui_drag")
+        ok_dd, b_dd = self.mcp.dispatch_tool("win_gui_drag_scroll", {"mode": "drag", "x1": 10, "y1": 10, "x2": 20, "y2": 20})
         self.assertFalse(ok_dd)
         self.assertEqual(json.loads(b_dd[0]["text"])["error_code"], "tool_disabled")
-        self.mcp.configure_runtime(profile="local-sgr", disable_tools="win_gui_scroll")
-        ok_ds, b_ds = self.mcp.dispatch_tool("win_gui_drag_scroll", {"reason": "scroll", "mode": "scroll", "x": 10, "y": 10})
+        self.mcp.configure_runtime(profile="default", disable_tools="win_gui_scroll")
+        ok_ds, b_ds = self.mcp.dispatch_tool("win_gui_drag_scroll", {"mode": "scroll", "x": 10, "y": 10})
         self.assertFalse(ok_ds)
         self.assertEqual(json.loads(b_ds[0]["text"])["error_code"], "tool_disabled")
 
@@ -3863,8 +3912,22 @@ class TestMcpServerV20(unittest.TestCase):
         for prop in ("exe", "args", "working_dir", "wait_ms", "want_shot", "expected_layout_hash"):
             self.assertIn(prop, lt["inputSchema"]["properties"])
 
-        # 1. Forwarding & validation
+        # 0. OFF by default in both default and full unless --allow-launch is explicitly passed
         cli = self.mcp._get_cli_module()
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("launch OFF by default must not send")):
+            for prof in ("default", "full"):
+                self.mcp.configure_runtime(profile=prof, allow_launch=False, read_only=False, disable_tools=set())
+                self.assertNotIn("win_gui_launch", {t["name"] for t in self.mcp.get_active_tools()})
+                ok_off, b_off = self.mcp.dispatch_tool("win_gui_launch", {"exe": "notepad.exe"})
+                self.assertFalse(ok_off)
+                self.assertEqual(json.loads(b_off[0]["text"])["error_code"], "tool_disabled")
+            ok_boff, b_boff = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "launch", "exe": "calc.exe"}]})
+            self.assertFalse(ok_boff)
+            self.assertEqual(json.loads(b_boff[0]["text"])["error_code"], "tool_disabled")
+
+        # 1. Opt-in --allow-launch enables forwarding & validation
+        self.mcp.configure_runtime(profile="full", allow_launch=True, read_only=False, disable_tools=set())
+        self.assertIn("win_gui_launch", {t["name"] for t in self.mcp.get_active_tools()})
         sent = []
         with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True, "action": "launch", "pid": 4321})[1]):
             ok1, _ = self.mcp.dispatch_tool("win_gui_launch", {
@@ -3901,22 +3964,129 @@ class TestMcpServerV20(unittest.TestCase):
                 self.assertFalse(ok_b)
                 self.assertEqual(json.loads(b_b[0]["text"])["error_code"], "invalid_argument")
 
-        # 2. --read-only hides & blocks win_gui_launch
-        self.mcp.configure_runtime(profile="full", read_only=True, disable_tools=set())
+        # 2. --read-only hides & blocks win_gui_launch even with --allow-launch
+        self.mcp.configure_runtime(profile="full", allow_launch=True, read_only=True, disable_tools=set())
         self.assertNotIn("win_gui_launch", {t["name"] for t in self.mcp.get_active_tools()})
         with mock.patch.object(cli, "send_request", side_effect=AssertionError("read-only must block launch")):
             ok_ro, b_ro = self.mcp.dispatch_tool("win_gui_launch", {"exe": "notepad.exe"})
         self.assertFalse(ok_ro)
         self.assertEqual(json.loads(b_ro[0]["text"])["error_code"], "tool_disabled")
 
-        # 3. --disable-tools win_gui_launch blocks both direct call and batch step
-        self.mcp.configure_runtime(profile="full", read_only=False, disable_tools="win_gui_launch")
+        # 3. --disable-tools win_gui_launch blocks both direct call and batch step even with --allow-launch
+        self.mcp.configure_runtime(profile="full", allow_launch=True, read_only=False, disable_tools="win_gui_launch")
         with mock.patch.object(cli, "send_request", side_effect=AssertionError("disabled launch must not send")):
             ok_d1, b_d1 = self.mcp.dispatch_tool("win_gui_launch", {"exe": "notepad.exe"})
             ok_d2, b_d2 = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "launch", "exe": "notepad.exe"}]})
         self.assertFalse(ok_d1 or ok_d2)
         self.assertEqual(json.loads(b_d1[0]["text"])["error_code"], "tool_disabled")
         self.assertEqual(json.loads(b_d2[0]["text"])["error_code"], "tool_disabled")
+
+    def test_v521_codex_server_discover_returns_32601(self):
+        # Codex CLI 0.180.0 probes `server/discover` before `initialize (2025-06-18)` -> `tools/list`.
+        # Returning standard JSON-RPC -32601 Method not found makes Codex immediately fall back cleanly.
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+        ]) + "\n"
+        env_clean = {k: v for k, v in os.environ.items() if not k.startswith(("SKYDESK_", "WIN_SSH_GUI_"))}
+        p = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=reqs, capture_output=True, text=True, check=True, env=env_clean)
+        lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]["id"], 1)
+        self.assertIn("error", lines[0])
+        self.assertEqual(lines[0]["error"]["code"], -32601)
+        self.assertIn("Method not found", lines[0]["error"]["message"])
+        self.assertEqual(lines[1]["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(lines[1]["result"]["serverInfo"]["version"], "5.2.1")
+        self.assertEqual(len(lines[2]["result"]["tools"]), 7)
+
+    def test_v521_allow_launch_opt_in_and_policy_guards(self):
+        env_clean = {k: v for k, v in os.environ.items() if not k.startswith(("SKYDESK_", "WIN_SSH_GUI_"))}
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "win_gui_launch", "arguments": {"exe": "notepad.exe"}}}),
+        ]) + "\n"
+
+        # Default (no --allow-launch): 7 tools in default, 14 in full; tools/call win_gui_launch blocked fail-closed with tool_disabled
+        for extra_args, exp_n in (([], 7), (["--profile", "full"], 14)):
+            p = subprocess.run([sys.executable, str(MCP_PATH), "--local", *extra_args], input=reqs, capture_output=True, text=True, check=True, env=env_clean)
+            lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
+            names = [t["name"] for t in lines[0]["result"]["tools"]]
+            self.assertEqual(len(names), exp_n)
+            self.assertNotIn("win_gui_launch", names)
+            self.assertTrue(lines[1]["result"]["isError"])
+            self.assertEqual(json.loads(lines[1]["result"]["content"][0]["text"])["error_code"], "tool_disabled")
+
+        # With --allow-launch: 8 tools in default, 15 in full
+        for extra_args, exp_n in ((["--allow-launch"], 8), (["--profile", "full", "--allow-launch"], 15)):
+            p = subprocess.run([sys.executable, str(MCP_PATH), "--local", *extra_args], input=reqs[:reqs.index("\n") + 1], capture_output=True, text=True, check=True, env=env_clean)
+            names = [t["name"] for t in json.loads(p.stdout.strip())["result"]["tools"]]
+            self.assertEqual(len(names), exp_n)
+            self.assertIn("win_gui_launch", names)
+
+        # SKYDESK_ALLOW_LAUNCH=1 env var enables opt-in launch cleanly
+        env_on = {**env_clean, "SKYDESK_ALLOW_LAUNCH": "1"}
+        p_env = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=reqs[:reqs.index("\n") + 1], capture_output=True, text=True, check=True, env=env_on)
+        env_names = [t["name"] for t in json.loads(p_env.stdout.strip())["result"]["tools"]]
+        self.assertEqual(len(env_names), 8)
+        self.assertIn("win_gui_launch", env_names)
+
+        # target_self_blocked is in ERROR_HINTS and _AUTO_INIT_NEVER_CODES
+        self.assertIn("target_self_blocked", self.mcp.ERROR_HINTS)
+        self.assertIn("target_self_blocked", self.mcp._AUTO_INIT_NEVER_CODES)
+        self.assertIs(self.mcp.ERROR_HINTS["target_self_blocked"][1], False)
+
+    def test_v521_two_profile_simplification_aliases_and_universal_non_editable_guard(self):
+        # 1. non_editable_element fail-closed guard MUST fire in BOTH default AND full profiles
+        cli = self.mcp._get_cli_module()
+        b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        annot_shot = {
+            "ok": True,
+            "action": "shot",
+            "annotated": True,
+            "annotation_id": "ann_uni_1",
+            "layout_hash": "lh_uni_1",
+            "elements": [
+                {"index": 1, "role": "Button", "name": "Close", "rect": [900, 5, 30, 25]},
+                {"index": 2, "role": "Edit", "name": "Query", "rect": [100, 50, 200, 30]},
+            ],
+            "image": {"format": "jpeg", "bytes": 4, "x": 0, "y": 0, "width": 1000, "height": 600, "orig_width": 1000, "orig_height": 600, "scale_x": 1.0, "scale_y": 1.0, "data_b64": b64},
+        }
+        for prof in ("default", "full"):
+            with self.subTest(universal_guard_profile=prof):
+                self.mcp.configure_runtime(profile=prof, read_only=False, disable_tools=set())
+                with mock.patch.object(cli, "send_request", return_value=annot_shot):
+                    self.assertTrue(self.mcp.dispatch_tool("win_gui_shot", {"annotate": True})[0])
+                with mock.patch.object(cli, "send_request", side_effect=AssertionError(f"{prof} must fail-closed before RPC")):
+                    ok_ne, b_ne = self.mcp.dispatch_tool("win_gui_type", {"text": "abc", "uia_index": 1})
+                    self.assertFalse(ok_ne)
+                    self.assertEqual(json.loads(b_ne[0]["text"])["error_code"], "non_editable_element")
+                with mock.patch.object(cli, "send_request", return_value={"ok": True, "action": "type"}):
+                    ok_ed, b_ed = self.mcp.dispatch_tool("win_gui_type", {"text": "Ctrl+S", "uia_index": 2})
+                    self.assertTrue(ok_ed)
+                    self.assertIn("win_gui_key", json.loads(b_ed[0]["text"]).get("warning", ""))
+
+        # 2. --fast flag enables fast defaults (wait_ms=0, diff_bbox=True, if_changed_from='auto', max_width=960, quality=60)
+        parser = self.mcp.build_arg_parser()
+        ns_fast = parser.parse_args(["--local", "--fast"])
+        self.assertTrue(ns_fast.fast)
+        self.assertIsNone(ns_fast.profile)
+        self.mcp.configure_runtime(profile=ns_fast.profile, fast=ns_fast.fast)
+        self.assertEqual(self.mcp._get_profile(), "default")
+        self.assertTrue(self.mcp._is_fast())
+        self.assertEqual(self.mcp._default_wait_ms(350), 0)
+        self.assertEqual(self.mcp._get_default_if_changed_from(), "auto")
+
+        # 3. Every tool in default, default+launch, full, full+launch has explicit boolean readOnlyHint + destructiveHint
+        for prof in ("default", "full"):
+            for al in (False, True):
+                self.mcp.configure_runtime(profile=prof, allow_launch=al, read_only=False, disable_tools=set())
+                for t in self.mcp.get_active_tools():
+                    ann = t.get("annotations", {})
+                    self.assertIsInstance(ann.get("readOnlyHint"), bool, f"{prof}/al={al}/{t['name']} readOnlyHint")
+                    self.assertIsInstance(ann.get("destructiveHint"), bool, f"{prof}/al={al}/{t['name']} destructiveHint")
 
 
 if __name__ == "__main__":

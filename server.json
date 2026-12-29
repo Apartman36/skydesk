@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Apartman36/skydesk",
   "title": "SkyDesk",
-  "description": "218 KB C# Windows GUI MCP/CLI bridge + Fluent Tray UI (local/SSH), 0 deps, frontier & local-sgr",
-  "version": "5.2.0",
+  "description": "218 KB C# Windows GUI MCP/CLI bridge + Fluent Tray UI (local/SSH), 0 deps, 2 clean MCP profiles",
+  "version": "5.2.1",
   "repository": {
     "url": "https://github.com/Apartman36/skydesk",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "skydesk",
-      "version": "5.2.0",
+      "version": "5.2.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

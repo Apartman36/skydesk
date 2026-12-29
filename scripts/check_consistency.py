@@ -5,20 +5,25 @@ Verifies that:
 1. Code & packaging sources (pyproject.toml, server.json, win_ssh_gui/__init__.py,
    win_ssh_gui/mcp/schemas.py, cli/win-ssh-gui, windows/Program.cs, optional plugin manifests)
    match docs/METRICS.json on version.
-2. Live MCP server introspection (mcp/win_ssh_gui_mcp.py --local --profile <p>) matches
-   docs/METRICS.json on tool count, char count, and est_tokens for all 5 profiles.
+2. Live MCP server introspection (mcp/win_ssh_gui_mcp.py) matches docs/METRICS.json on
+   tool count, char count, and est_tokens for both canonical profiles (`default` and `full`),
+   verifies opt-in `--allow-launch` (8 / 15 tools), verifies all 4 backward-compatible
+   aliases (`core`, `frontier`, `local-sgr`, `realtime`), and verifies `server/discover`
+   returns JSON-RPC `-32601 Method not found` (Codex CLI 0.180.0 compatibility).
 3. User-facing docs (README.md, README.zh-CN.md, docs/i18n/README.ru.md,
-   docs/i18n/README.ja.md, SKILL.md, llms.txt, server.json, docs/BENCHMARKS.md, docs/SPEC.md)
-   accurately state current version, binary size (218 KB / 223,232 B), tool counts,
-   profile budgets, and working relative doc links.
-4. No stale current-state leaks (110 KB, 112.5 KB, 164 KB, 180 KB, 14 tools, Windsurf as
-   primary chip) appear outside explicitly scoped historical sections.
+   docs/i18n/README.ja.md, SKILL.md, llms.txt, server.json, docs/BENCHMARKS.md,
+   docs/SPEC.md, docs/SECURITY.md) accurately state current version, binary size
+   (218 KB / 223,232 B), tool counts, profile budgets, critical SKILL.md hints,
+   and working relative doc links.
+4. No stale current-state leaks (110 KB, 112.5 KB, 164 KB, 180 KB, mixed-denominator
+   0/6 -> 2/3, Windsurf as primary chip) appear outside explicitly scoped historical sections.
 """
 from __future__ import annotations
 
 import argparse
 import glob
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 METRICS_PATH = ROOT / "docs" / "METRICS.json"
 
 HISTORICAL_HEADING_RE = re.compile(
-    r"^(#{1,4})\s+.*(?:v5\.0\.0|v5\.1\.0|v4\.0\.0|v3\.\d|v2\.\d|v1\.\d|"
+    r"^(#{1,4})\s+.*(?:v5\.2\.0|v5\.1\.0|v5\.0\.0|v4\.0\.0|v3\.\d|v2\.\d|v1\.\d|"
     r"Head-to-Head|Binary Evolution|Architecture Evolution|Historical|8K Context|Local VLM Computer Use)",
     re.IGNORECASE,
 )
@@ -50,28 +55,37 @@ def collect_readmes(repo_root: Path, metrics: dict) -> list[str]:
     return sorted(found)
 
 
-def introspect_live_profiles(repo_root: Path) -> dict[str, dict[str, int]]:
-    """Run the actual stdio MCP server for every profile and measure exact wire budgets."""
+def _clean_mcp_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith(("SKYDESK_", "WIN_SSH_GUI_"))}
+
+
+def _probe_mcp(repo_root: Path, extra_args: list[str]) -> tuple[str, list[dict], dict]:
     mcp_script = repo_root / "mcp" / "win_ssh_gui_mcp.py"
     reqs = "\n".join([
         json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-07-28"}}),
         json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "server/discover"}),
     ]) + "\n"
+    proc = subprocess.run(
+        [sys.executable, str(mcp_script), "--local", *extra_args],
+        input=reqs,
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=str(repo_root),
+        env=_clean_mcp_env(),
+    )
+    lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
+    if len(lines) != 3:
+        raise RuntimeError(f"Unexpected MCP output for args={extra_args}: {len(lines)} lines")
+    return lines[0]["result"]["instructions"], lines[1]["result"]["tools"], lines[2]
+
+
+def introspect_live_profiles(repo_root: Path) -> dict[str, dict[str, int]]:
+    """Run the actual stdio MCP server for both canonical profiles and measure exact wire budgets."""
     out: dict[str, dict[str, int]] = {}
-    for prof in ("full", "frontier", "local-sgr", "core", "realtime"):
-        proc = subprocess.run(
-            [sys.executable, str(mcp_script), "--local", "--profile", prof],
-            input=reqs,
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=str(repo_root),
-        )
-        lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
-        if len(lines) != 2:
-            raise RuntimeError(f"Unexpected MCP output for profile={prof}: {len(lines)} lines")
-        instr = lines[0]["result"]["instructions"]
-        tools = lines[1]["result"]["tools"]
+    for prof, extra in (("default", []), ("full", ["--profile", "full"])):
+        instr, tools, _ = _probe_mcp(repo_root, extra)
         tools_json = json.dumps(tools, separators=(",", ":"))
         total_chars = len(tools_json) + len(instr)
         out[prof] = {
@@ -139,15 +153,36 @@ def check_live_profiles(repo_root: Path, metrics: dict, errors: list[str]) -> No
                     f"!= live {live_vals[key]} (run --refresh-profiles and update docs)"
                 )
 
+    # Verify Codex CLI 0.180.0 compatibility (server/discover -> -32601), opt-in --allow-launch, and 4 legacy aliases
+    _, def_tools, disc_resp = _probe_mcp(repo_root, [])
+    if disc_resp.get("error", {}).get("code") != -32601:
+        errors.append(f"MCP server/discover returned {disc_resp!r}, expected JSON-RPC error -32601")
+    if any(t["name"] == "win_gui_launch" for t in def_tools):
+        errors.append("default profile must NOT expose win_gui_launch without --allow-launch")
+
+    _, def_launch_tools, _ = _probe_mcp(repo_root, ["--allow-launch"])
+    if len(def_launch_tools) != live["default"]["tools"] + 1 or not any(t["name"] == "win_gui_launch" for t in def_launch_tools):
+        errors.append(f"default + --allow-launch expected {live['default']['tools'] + 1} tools incl. win_gui_launch")
+
+    _, full_launch_tools, _ = _probe_mcp(repo_root, ["--profile", "full", "--allow-launch"])
+    if len(full_launch_tools) != live["full"]["tools"] + 1 or not any(t["name"] == "win_gui_launch" for t in full_launch_tools):
+        errors.append(f"full + --allow-launch expected {live['full']['tools'] + 1} tools incl. win_gui_launch")
+
+    for alias in ("core", "frontier", "local-sgr", "realtime"):
+        _, alias_tools, _ = _probe_mcp(repo_root, ["--profile", alias])
+        if len(alias_tools) != live["default"]["tools"]:
+            errors.append(f"Legacy alias --profile {alias} returned {len(alias_tools)} tools != {live['default']['tools']}")
+
 
 def check_readme_parity_and_links(repo_root: Path, metrics: dict, readme_files: list[str], errors: list[str]) -> None:
     profs = metrics["profiles"]
     mcp_marker = f"<!-- mcp-name: {metrics['mcp_registry_name']} -->"
     tests_str = str(metrics["tests_passed"])
     jump_str = metrics["local_sgr_jump"]
-    frontier_tok = fmt_int(profs["frontier"]["est_tokens"])
-    local_sgr_tok = fmt_int(profs["local-sgr"]["est_tokens"])
+    def_tok = fmt_int(profs["default"]["est_tokens"])
+    full_tok = fmt_int(profs["full"]["est_tokens"])
     full_tools = str(profs["full"]["tools"])
+    def_tools = str(profs["default"]["tools"])
 
     en_path = repo_root / "README.md"
     en_txt = en_path.read_text(encoding="utf-8")
@@ -165,11 +200,12 @@ def check_readme_parity_and_links(repo_root: Path, metrics: dict, readme_files: 
         if "\u2014" in txt:
             errors.append(f"{rel}: contains forbidden em-dash (U+2014)")
         for needle, label in (
-            (f"~{frontier_tok}", "frontier token budget"),
-            (f"~{local_sgr_tok}", "local-sgr token budget"),
-            (jump_str, "local-sgr pass jump"),
+            (f"~{def_tok}", "default profile token budget"),
+            (f"~{full_tok}", "full profile token budget"),
+            (jump_str, "local VLM T4 pass jump"),
             (tests_str, "unit test count"),
             (full_tools, "full profile tool count"),
+            (def_tools, "default profile tool count"),
         ):
             if needle not in txt:
                 errors.append(f"{rel}: missing {label} ({needle!r})")
@@ -200,7 +236,7 @@ def check_required_doc_facts(repo_root: Path, metrics: dict, errors: list[str], 
     readme_files = collect_readmes(repo_root, metrics)
     check_readme_parity_and_links(repo_root, metrics, readme_files, errors)
 
-    version_docs = readme_files + ["SKILL.md", "llms.txt", "docs/BENCHMARKS.md", "docs/SPEC.md"]
+    version_docs = readme_files + ["SKILL.md", "llms.txt", "docs/BENCHMARKS.md", "docs/SPEC.md", "docs/SECURITY.md"]
     for rel in version_docs:
         p = repo_root / rel
         if not p.is_file():
@@ -220,7 +256,7 @@ def check_required_doc_facts(repo_root: Path, metrics: dict, errors: list[str], 
         if rel in ("README.md", "llms.txt", "docs/BENCHMARKS.md", "docs/SPEC.md") and not bytes_re.search(txt):
             errors.append(f"{rel}: missing exact byte size ({bin_bytes} or {fmt_int(bin_bytes)})")
 
-    for rel in ("README.md", "docs/SPEC.md"):
+    for rel in ("README.md", "docs/SPEC.md", "llms.txt"):
         txt = (repo_root / rel).read_text(encoding="utf-8")
         for prof, pdata in profs.items():
             ch_str = fmt_int(pdata["total_chars"])
@@ -232,40 +268,17 @@ def check_required_doc_facts(repo_root: Path, metrics: dict, errors: list[str], 
                 errors.append(f"{rel}: missing exact char budget {ch_str} for profile {prof!r}")
             if tok_str not in txt and str(pdata["est_tokens"]) not in txt:
                 errors.append(f"{rel}: missing token budget ~{tok_str} for profile {prof!r}")
-
-    # Verify llms.txt has all 5 profiles, exact tool counts, and near-exact char/token budgets
-    llms_txt = (repo_root / "llms.txt").read_text(encoding="utf-8")
-    for prof, pdata in profs.items():
-        if prof not in llms_txt:
-            errors.append(f"llms.txt: missing profile {prof!r}")
-            continue
-        ch_str = fmt_int(pdata["total_chars"])
-        tok_str = fmt_int(pdata["est_tokens"])
-        if f"{pdata['tools']} tools" not in llms_txt:
-            errors.append(f"llms.txt: missing '{pdata['tools']} tools' for profile {prof!r}")
-        if ch_str not in llms_txt and str(pdata["total_chars"]) not in llms_txt:
-            m_prof = re.search(rf"--profile\s+{re.escape(prof)}[^\n]*?`([\d,]+)`\s*chars", llms_txt)
-            if m_prof:
-                found_chars = int(m_prof.group(1).replace(",", ""))
-                delta = abs(found_chars - pdata["total_chars"])
-                if delta > 64:
-                    errors.append(f"llms.txt: profile {prof!r} chars={found_chars} != live {pdata['total_chars']}")
-                else:
-                    warnings.append(
-                        f"llms.txt: profile {prof!r} chars={found_chars} (~{round(found_chars/4)}) "
-                        f"differs slightly from live {ch_str} (~{tok_str}); sync llms.txt"
-                    )
-            else:
-                errors.append(f"llms.txt: missing char budget {ch_str} for profile {prof!r}")
+            if rel == "llms.txt" and f"{pdata['tools']} tools" not in txt:
+                errors.append(f"llms.txt: missing '{pdata['tools']} tools' for profile {prof!r}")
 
     skill_txt = (repo_root / "SKILL.md").read_text(encoding="utf-8")
-    for prof in profs:
-        if prof not in skill_txt:
-            errors.append(f"SKILL.md: missing profile {prof!r}")
+    for tok in ("default", "full", "--fast", "--allow-launch", "exclude_process", "PrintWindow", "win_gui_status"):
+        if tok not in skill_txt:
+            errors.append(f"SKILL.md: missing required token/hint {tok!r}")
+    if f"{profs['default']['tools']} tools" not in skill_txt:
+        errors.append(f"SKILL.md: missing '{profs['default']['tools']} tools' for default profile")
     if f"{profs['full']['tools']} tools" not in skill_txt:
         errors.append(f"SKILL.md: missing '{profs['full']['tools']} tools' for full profile")
-    if f"{profs['realtime']['tools']} tools" not in skill_txt:
-        errors.append(f"SKILL.md: missing '{profs['realtime']['tools']} tools' for realtime profile")
 
 
 def check_forbidden_current_terms(repo_root: Path, metrics: dict, errors: list[str]) -> None:
@@ -371,11 +384,9 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"CONSISTENCY GATE PASS: v{metrics['version']} | {metrics['binary']['kb_exact']} "
         f"({metrics['binary']['bytes']:,} B) | {len(readmes)} READMEs | "
-        f"full={p['full']['tools']}t/{p['full']['total_chars']}c "
-        f"frontier={p['frontier']['tools']}t/{p['frontier']['total_chars']}c "
-        f"local-sgr={p['local-sgr']['tools']}t/{p['local-sgr']['total_chars']}c "
-        f"core={p['core']['tools']}t/{p['core']['total_chars']}c "
-        f"realtime={p['realtime']['tools']}t/{p['realtime']['total_chars']}c"
+        f"default={p['default']['tools']}t/{p['default']['total_chars']}c (~{p['default']['est_tokens']} tok) "
+        f"full={p['full']['tools']}t/{p['full']['total_chars']}c (~{p['full']['est_tokens']} tok) | "
+        f"aliases=4 OK | codex_discover=-32601 OK"
     )
     return 0
 

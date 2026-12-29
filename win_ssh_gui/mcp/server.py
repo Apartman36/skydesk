@@ -241,15 +241,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-tray", dest="tray", action="store_false", default=argparse.SUPPRESS, help="Disable Windows System Tray UI (headless mode; or SKYDESK_TRAY=0)")
     p.add_argument(
         "--profile",
-        choices=VALID_PROFILES,
+        metavar="{default,full}",
         default=None,
-        help="Tool profile: 'full' (15 tools, default), 'core' (7 tools), 'realtime' (6 tools, wait_ms=0, sticky ROI), 'frontier' (7 ultra-lean tools), or 'local-sgr' (7 SGR-guided tools for local VLMs)",
+        help="Tool profile: 'default' (7 lean tools, compact e1..eN, coord_space='shot') or 'full' (14 classic tools)",
+    )
+    p.add_argument(
+        "--fast",
+        action="store_true",
+        default=None,
+        help="Fast realtime loop defaults: wait_ms=0, diff_bbox=true, if_changed_from='auto', max_width=960, quality=60, sticky ROI (or SKYDESK_FAST=1)",
+    )
+    p.add_argument(
+        "--allow-launch",
+        action="store_true",
+        default=None,
+        help="Opt-in to expose win_gui_launch (OFF by default; UNC paths and shell/LOLBin executables stay hard-blocked; or SKYDESK_ALLOW_LAUNCH=1)",
     )
     p.add_argument(
         "--elements-format",
         choices=("auto", "lines", "json"),
         default=None,
-        help="Annotated element output format: 'auto' (lines in frontier/local-sgr, json otherwise), 'lines' (-67%% tokens), or 'json'",
+        help="Annotated element output format: 'auto' (lines in default, json in full), 'lines' (-66%% tokens), or 'json'",
     )
     p.add_argument("--region", default=None, help="Default sticky ROI capture rect 'x,y,width,height' (or SKYDESK_REGION / WIN_SSH_GUI_REGION)")
     p.add_argument("--if-changed-from", default=None, help="Default frame-diff gating: 'auto' (skip unchanged frames) or 16-hex hash (or SKYDESK_IF_CHANGED_FROM / WIN_SSH_GUI_IF_CHANGED_FROM)")
@@ -281,6 +293,8 @@ def main(argv=None) -> None:
             auto_init=args.auto_init,
             tray=args.tray,
             profile=args.profile,
+            fast=args.fast,
+            allow_launch=args.allow_launch,
             elements_format=args.elements_format,
             recipes=args.recipes,
             recipes_dir=args.recipes_dir,
@@ -441,22 +455,6 @@ def main(argv=None) -> None:
                     "capabilities": {"tools": {}},
                     "serverInfo": build_server_info(negotiated_proto),
                     "instructions": get_server_instructions(),
-                }
-                reply({"jsonrpc": "2.0", "id": rid, "result": res})
-            elif method == "server/discover":
-                params = req.get("params") if isinstance(req.get("params"), dict) else {}
-                client_proto = params.get("protocolVersion")
-                eff_proto = (
-                    client_proto
-                    if isinstance(client_proto, str) and client_proto in SUPPORTED_PROTOCOL_VERSIONS
-                    else _resolve_request_proto(params, negotiated_proto)
-                )
-                res = {
-                    "protocolVersion": eff_proto,
-                    "capabilities": {"tools": {}},
-                    "serverInfo": build_server_info(eff_proto),
-                    "instructions": get_server_instructions(),
-                    "tools": get_active_tools(protocol_version=eff_proto),
                 }
                 reply({"jsonrpc": "2.0", "id": rid, "result": res})
             elif method == "ping":
