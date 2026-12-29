@@ -13,7 +13,7 @@ Verifies that:
 3. User-facing docs (README.md, README.zh-CN.md, docs/i18n/README.ru.md,
    docs/i18n/README.ja.md, SKILL.md, llms.txt, server.json, docs/BENCHMARKS.md,
    docs/SPEC.md, docs/SECURITY.md) accurately state current version, binary size
-   (218 KB / 223,232 B), tool counts, profile budgets, critical SKILL.md hints,
+   (222 KB / 226,816 B), tool counts, profile budgets, critical SKILL.md hints,
    and working relative doc links.
 4. No stale current-state leaks (110 KB, 112.5 KB, 164 KB, 180 KB, mixed-denominator
    0/6 -> 2/3, Windsurf as primary chip) appear outside explicitly scoped historical sections.

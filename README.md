@@ -8,7 +8,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/skydesk-banner.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/skydesk-banner-light.png">
-    <img src="docs/assets/skydesk-banner.png" alt="SkyDesk: 218 KB Native Windows Computer Use MCP and CLI Driver" width="100%">
+    <img src="docs/assets/skydesk-banner.png" alt="SkyDesk: 222 KB Native Windows Computer Use MCP and CLI Driver" width="100%">
   </picture>
 </p>
 
@@ -23,7 +23,7 @@
 
 <p align="center">
   <b>Native Windows computer use for Claude Code, Codex, Cursor, LM Studio, and Antigravity.</b><br>
-  Give any coding agent or local VLM fast Windows eyes and hands locally or over OpenSSH in <b>218 KB</b> with zero pip dependencies and a Fluent 2 tray kill-switch.
+  Give any coding agent or local VLM fast Windows eyes and hands locally or over OpenSSH in <b>222 KB</b> with zero pip dependencies and a Fluent 2 tray kill-switch.
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@
 
 ## Quick Start
 
-Requires Python 3.11+ (`0` third-party pip dependencies). `--auto-init` builds and starts the `218 KB` native Windows listener and Fluent 2 Tray GUI on first call (pass `--no-tray` for headless mode). The unified `default` profile (`7` lean tools, `~1,249` tok) works out of the box for both cloud models and 4B-35B local VLMs.
+Requires Python 3.11+ (`0` third-party pip dependencies). `--auto-init` builds and starts the `222 KB` native Windows listener and Fluent 2 Tray GUI on first call (pass `--no-tray` for headless mode). The unified `default` profile (`7` lean tools, `~1,249` tok) works out of the box for both cloud models and 4B-35B local VLMs.
 
 **1. Let your agent set it up** (`npx skills add Apartman36/skydesk` or paste into Claude Code / Codex / Cursor / Antigravity):
 
@@ -88,7 +88,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 | Metric | **SkyDesk v5.2.1** | DeskDive v0.5.2 (Rust) | Windows-MCP 0.9.1 (Python) |
 | :--- | :--- | :--- | :--- |
-| **Footprint & deps** | **218 KB** (`0` pip deps; 90x / 725x smaller) | 19.55 MB (`0` deps) | 158.10 MB (83 pkgs) |
+| **Footprint & deps** | **222 KB** (`0` pip deps; 88x / 714x smaller) | 19.55 MB (`0` deps) | 158.10 MB (83 pkgs) |
 | **MCP context tax** | **~1,249 tok** (`default`, `7` tools) / **~4,228** (`full`, `14`) | ~7,309 tok (6 tools) | ~7,812 tok (21 tools) |
 | **1440p shot / UIA** | **139 ms** / **21 ms** fresh (**6.4 ms** cache) | 248 ms / 52 ms (no cache) | 354 ms / 333 ms (no cache) |
 | **3-model live Arena** | **7/9 (78%)**, `362.5K` tok, `44` calls | 3/9 (33%), `1,032.6K` tok | 7/9 (78%), `652.3K` tok, `66` calls |
@@ -107,7 +107,7 @@ Measured live on Windows 11 Pro (`Ryzen 7 8700F`, `RTX 5060 Ti 16 GB`, `2560x144
 ## Safety & Privacy
 
 - **Human always wins:** move your mouse `>40 px` (15 s post-mutation takeover latch undisturbed by read-only shots), press `Ctrl+Alt+Pause` or `Ctrl+Alt+Backspace`, or switch the tray to `Watch only` / `Stop` (blocking `clipboard(get)` and `shutdown`, zero TCP unpause/unlock endpoints).
-- **Hardened execution & verifiable build:** `win_gui_launch` is strictly opt-in (`--allow-launch`) with hard-blocked UNC paths and 13 LOLBins; `SelfPid` self-targeting is blocked (`target_self_blocked`) and hidden from window lists; compiled locally from 8 auditable C# files (`223,232 B`, `0` pip deps, `0` Defender threats) with loopback-only v2 mutual HMAC-SHA256 auth, `WDA_EXCLUDEFROMCAPTURE`, and password/private-clipboard masking.
+- **Hardened execution & verifiable build:** `win_gui_launch` is strictly opt-in (`--allow-launch`) with hard-blocked UNC paths and 13 LOLBins; `SelfPid` self-targeting is blocked (`target_self_blocked`) and hidden from window lists; compiled locally from 8 auditable C# files (`226,816 B`, `0` pip deps, `0` Defender threats) with loopback-only v2 mutual HMAC-SHA256 auth, `WDA_EXCLUDEFROMCAPTURE`, and password/private-clipboard masking.
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)
 

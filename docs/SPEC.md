@@ -15,7 +15,7 @@ Local Windows / VM Agent (--local)         Remote macOS/Linux/Windows Agent (SSH
                              │
                              ▼
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker + SkyDesk-TrayUI)
-                (218.0 KB / 223,232 B 8-file C# .exe via csc.exe /warn:4 /warnaserror, 0 pip deps, 0.06-0.17% idle CPU)
+                (221.5 KB / 226,816 B 8-file C# .exe via csc.exe /warn:4 /warnaserror, 0 pip deps, 0.06-0.17% idle CPU)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Authenticated v2 connections use `"keep_alive": true` (300 s idle timeout between requests, 12 s auth / 15 s read deadlines, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a **32 MB** response cap, classify truncated streams as `truncated_frame`, and automatically evict stale/zombie OpenSSH `ControlMaster` sockets (`_evict_control_master`) with structured `TransportError` codes (`transport_unreachable`, `listener_down`, `ssh_auth_failed`, `ssh_forwarding_disabled`). On WSL, `--local` auto-discovers Windows token directories via `_discover_wsl_local_dir`.
@@ -42,7 +42,7 @@ Local Windows / VM Agent (--local)         Remote macOS/Linux/Windows Agent (SSH
 
 Global/shared connection flags (`--local`, `--gui-port`, `--local-dir`, `--token-file`, `--config`, `--tray`, `--no-tray`, `--allow-v1-fallback`) may be passed either before or after any subcommand.
 
-- `init [--local] [--tray|--no-tray] [--no-task] [--source <path>]`: Compiles all 8 modular `windows/*.cs` files (including `TrayUi.cs`) via `csc.exe /warn:4 /warnaserror /optimize` (**218.0 KB / `223,232` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener (`--tray` by default in `--local` interactive sessions, `--no-tray` in SSH/CI), and verifies `ping`.
+- `init [--local] [--tray|--no-tray] [--no-task] [--source <path>]`: Compiles all 8 modular `windows/*.cs` files (including `TrayUi.cs`) via `csc.exe /warn:4 /warnaserror /optimize` (**221.5 KB / `226,816` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener (`--tray` by default in `--local` interactive sessions, `--no-tray` in SSH/CI), and verifies `ping`.
 - `doctor [--local]`: Outputs JSON diagnostics (OS, Python 3.11+, `csc.exe` or `ssh`/`scp`, `.exe` size, token symlink/junction check, `ping` latency, session & lock state).
 - `mcp-config [--local] [--profile default|full] [--fast] [--allow-launch] [--client claude_code|claude_desktop|codex|cursor|lm_studio|antigravity|vscode|devin|json]`: Read-only generator emitting PyPI `uvx --from skydesk skydesk-mcp` configs (`claude mcp add --scope user`, Antigravity `~/.gemini/config/mcp_config.json`, OS-aware `claude_desktop` & `devin` paths). Silent backward-compatible aliases (`core`, `frontier`, `local-sgr` -> `default`; `realtime` -> `default --fast`) are also accepted.
 - `ping`, `status`, `shot`, `uia`, `wait-for`, `focus`, `launch`, `click`, `click-uia`, `drag`, `scroll`, `type`, `key`, `clipboard`, `batch`, `shutdown`.

@@ -1,6 +1,6 @@
 # SkyDesk (formerly `win-ssh-gui`, v5.2.1)
 
-> Zero-dependency native Windows 10/11 desktop automation driver (CLI + 2-profile MCP server, Python 3.11+) working locally (`--local --auto-init`, `<1 ms` loopback TCP, WSL auto-discovery) and remotely over OpenSSH (`ssh -W`, Session 0 bypass, resilient `ControlMaster` auto-recovery), powered by a single `218.0 KB` (`223,232` B) 8-file C# `.exe` compiled via built-in Windows `csc.exe` (`0` pip deps, `0` Defender threats, `0.06–0.17%` idle CPU with Fluent 2 Tray GUI, `227/227` tests PASS).
+> Zero-dependency native Windows 10/11 desktop automation driver (CLI + 2-profile MCP server, Python 3.11+) working locally (`--local --auto-init`, `<1 ms` loopback TCP, WSL auto-discovery) and remotely over OpenSSH (`ssh -W`, Session 0 bypass, resilient `ControlMaster` auto-recovery), powered by a single `221.5 KB` (`226,816` B) 8-file C# `.exe` compiled via built-in Windows `csc.exe` (`0` pip deps, `0` Defender threats, `0.06–0.17%` idle CPU with Fluent 2 Tray GUI, `227/227` tests PASS).
 
 ## Quickstart
 
@@ -66,7 +66,7 @@
 
 ## Key Source Files
 
-- `windows/*.cs`: Modular 8-file C# 5 listener (`Program.cs`, `ProtocolAuth.cs`, `WindowManager.cs`, `CaptureAndSoM.cs`, `HumanInput.cs`, `InputSend.cs`, `UiaTree.cs`, `TrayUi.cs`; `218.0 KB` / `223,232` B `.exe`, `0` WPF refs, `0` Defender threats, `0.06–0.17%` idle CPU)
+- `windows/*.cs`: Modular 8-file C# 5 listener (`Program.cs`, `ProtocolAuth.cs`, `WindowManager.cs`, `CaptureAndSoM.cs`, `HumanInput.cs`, `InputSend.cs`, `UiaTree.cs`, `TrayUi.cs`; `221.5 KB` / `226,816` B `.exe`, `0` WPF refs, `0` Defender threats, `0.06–0.17%` idle CPU)
 - `cli/win-ssh-gui`: Zero-dependency Python 3.11+ CLI & resilient keep-alive/SSH client (`skydesk` / `win-ssh-gui`)
 - `win_ssh_gui/mcp/*.py` (shim `mcp/win_ssh_gui_mcp.py`): Modular zero-dependency stdio JSON-RPC 2.0 MCP server (`skydesk-mcp` / `win-ssh-gui-mcp`, `default` 7 tools / `full` 14 tools + opt-in `--allow-launch`, `--fast`, 4 silent legacy aliases, `notifications/cancelled`, parallel per-target dispatch, UIA cache/diff, `--recipes`, `--targets`, `--auto-init`, MCP `2026-07-28`)
 - `win_ssh_gui/recipes.py`: Opt-in safe JSON recipe storage & compiler (`--recipes`, zero external deps)

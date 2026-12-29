@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """win-ssh-gui v5.2.1 - Lightweight native Windows GUI automation (local or over SSH).
 
-Zero-dependency Python 3 client that speaks newline-delimited JSON to a ~218 KB
+Zero-dependency Python 3 client that speaks newline-delimited JSON to a ~222 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
 interactive session — either directly over loopback TCP (`--local`, zero SSH)
 or tunneled over persistent `ssh -W 127.0.0.1:<gui_port>` with OpenSSH ControlMaster.

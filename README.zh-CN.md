@@ -6,7 +6,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/skydesk-banner.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/skydesk-banner-light.png">
-    <img src="docs/assets/skydesk-banner.png" alt="SkyDesk: 218 KB 原生 Windows 桌面控制 MCP 与 CLI 驱动" width="100%">
+    <img src="docs/assets/skydesk-banner.png" alt="SkyDesk: 222 KB 原生 Windows 桌面控制 MCP 与 CLI 驱动" width="100%">
   </picture>
 </p>
 
@@ -21,7 +21,7 @@
 
 <p align="center">
   <b>为 Claude Code、Codex、Cursor、LM Studio 和 Antigravity 打造的原生 Windows 桌面控制驱动。</b><br>
-  零第三方 pip 依赖，仅 <b>218 KB</b> 原生可执行文件与 Fluent 2 托盘熔断开关，支持本机回环、OpenSSH 远程集群与本地 4B-35B 视觉模型。
+  零第三方 pip 依赖，仅 <b>222 KB</b> 原生可执行文件与 Fluent 2 托盘熔断开关，支持本机回环、OpenSSH 远程集群与本地 4B-35B 视觉模型。
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 ## 快速开始
 
-仅需 Python 3.11+（`0` 个第三方 pip 依赖，国内网络无需下载 158 MB 依赖包也不会超时）。首次调用 `--auto-init` 会通过系统自带的 `csc.exe` 编译并启动 `218 KB` 原生服务与 Fluent 2 托盘（加 `--no-tray` 可无界面运行）。统一后的 `default` 配置档（`7` 个精简工具，`~1,249` tok）同时开箱即用适配云端大模型与本地 4B-35B 视觉模型。
+仅需 Python 3.11+（`0` 个第三方 pip 依赖，国内网络无需下载 158 MB 依赖包也不会超时）。首次调用 `--auto-init` 会通过系统自带的 `csc.exe` 编译并启动 `222 KB` 原生服务与 Fluent 2 托盘（加 `--no-tray` 可无界面运行）。统一后的 `default` 配置档（`7` 个精简工具，`~1,249` tok）同时开箱即用适配云端大模型与本地 4B-35B 视觉模型。
 
 **1. 让你的 AI 编码助手自动配置**（运行 `npx skills add Apartman36/skydesk` 或直接粘贴到 Claude Code / Codex / Cursor / Antigravity）:
 
@@ -86,7 +86,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 | 指标 | **SkyDesk v5.2.1** | DeskDive v0.5.2 (Rust) | Windows-MCP 0.9.1 (Python) |
 | :--- | :--- | :--- | :--- |
-| **体积与依赖** | **218 KB**（`0` pip 依赖，小 90x / 725x） | 19.55 MB（`0` 依赖） | 158.10 MB（83 个包） |
+| **体积与依赖** | **222 KB**（`0` pip 依赖，小 88x / 714x） | 19.55 MB（`0` 依赖） | 158.10 MB（83 个包） |
 | **MCP 上下文开销** | **~1,249 tok** (`default`, `7` 工具) / **~4,228** (`full`, `14`) | ~7,309 tok（6 工具） | ~7,812 tok（21 工具） |
 | **1440p 截图 / UIA** | **139 ms** / 首次 **21 ms**（缓存 **6.4 ms**） | 248 ms / 52 ms（无缓存） | 354 ms / 333 ms（无缓存） |
 | **三模型实时 Arena** | **7/9 (78%)**，`362.5K` tok，`44` 次调用 | 3/9 (33%)，`1,032.6K` tok | 7/9 (78%)，`652.3K` tok，`66` 次调用 |
@@ -105,7 +105,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 ## 安全与隐私
 
 - **人工接管始终优先:** 物理移动鼠标超过 `40 px`（15 秒操作后接管窗口，只读截图不会误解除）、按下 `Ctrl+Alt+Pause` 或 `Ctrl+Alt+Backspace`，或在托盘切换 `Watch only` / `Stop`（同步拦截 `clipboard(get)` 与 `shutdown`，TCP 不提供远程解锁）即可立刻中断操作。
-- **安全加固与可审计构建:** `win_gui_launch` 默认关闭（需 `--allow-launch`）并硬拦截 UNC 路径与 13 个 LOLBin；禁止代理操作 SkyDesk 自身托盘面板（`target_self_blocked` 且从窗口列表隐藏）；本机由 8 个可读 C# 源码直接编译（`223,232 B`、`0` pip 依赖、`0` Defender 报毒），仅监听回环并强制 v2 双向 HMAC-SHA256、`WDA_EXCLUDEFROMCAPTURE` 与密码/私密剪贴板脱敏。
+- **安全加固与可审计构建:** `win_gui_launch` 默认关闭（需 `--allow-launch`）并硬拦截 UNC 路径与 13 个 LOLBin；禁止代理操作 SkyDesk 自身托盘面板（`target_self_blocked` 且从窗口列表隐藏）；本机由 8 个可读 C# 源码直接编译（`226,816 B`、`0` pip 依赖、`0` Defender 报毒），仅监听回环并强制 v2 双向 HMAC-SHA256、`WDA_EXCLUDEFROMCAPTURE` 与密码/私密剪贴板脱敏。
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)
 

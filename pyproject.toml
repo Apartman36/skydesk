@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "skydesk"
 version = "5.2.1"
-description = "SkyDesk (formerly win-ssh-gui): 218 KB native C# Windows 10/11 GUI MCP & CLI driver with Fluent 2 Tray GUI (local + SSH fleet, 0 pip deps), CUIAutomation8, hardware kill-switch & 2 clean MCP profiles (default 7 lean tools / full 14 tools)"
+description = "SkyDesk (formerly win-ssh-gui): 222 KB native C# Windows 10/11 GUI MCP & CLI driver with Fluent 2 Tray GUI (local + SSH fleet, 0 pip deps), CUIAutomation8, hardware kill-switch & 2 clean MCP profiles (default 7 lean tools / full 14 tools)"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

@@ -7,12 +7,12 @@
   "tests_passed": 227,
   "local_sgr_jump": "0/3 -> 2/3",
   "binary": {
-    "bytes": 223232,
-    "kb_display": "218 KB",
-    "kb_exact": "218.0 KB",
+    "bytes": 226816,
+    "kb_display": "222 KB",
+    "kb_exact": "221.5 KB",
     "ci_max_bytes": 262144,
     "cs_file_count": 8,
-    "sha256": "9A7669E6D7C19500155FFD0919A653C1BC3AECAB332422F2B82A6AD4BFFC59D9",
+    "sha256": "EE4BBF9DE15D8F61061037F82A82D996BFD2CC2A6B0678E0D27DEB242DA37CED",
     "defender_threats": 0
   },
   "profiles": {
@@ -40,19 +40,23 @@
   "forbidden_current_terms": [
     {
       "pattern": "\\b110(?:\\.0)?\\s*KB\\b",
-      "reason": "Legacy banner size 110 KB presented as current (current is 218 KB / 223,232 B)"
+      "reason": "Legacy banner size 110 KB presented as current (current is 222 KB / 226,816 B)"
     },
     {
       "pattern": "\\b112\\.5\\s*KB\\b",
-      "reason": "Legacy v5.0.0 headless size presented as current (current is 218 KB / 223,232 B)"
+      "reason": "Legacy v5.0.0 headless size presented as current (current is 222 KB / 226,816 B)"
     },
     {
       "pattern": "\\b164(?:\\.0)?\\s*KB\\b",
-      "reason": "Legacy pre-release v5.1.0 draft size (current is 218 KB / 223,232 B)"
+      "reason": "Legacy pre-release v5.1.0 draft size (current is 222 KB / 226,816 B)"
     },
     {
       "pattern": "\\b180(?:\\.0)?\\s*KB\\b",
-      "reason": "Legacy v5.1.0 binary size presented as current (current is 218 KB / 223,232 B)"
+      "reason": "Legacy v5.1.0 binary size presented as current (current is 222 KB / 226,816 B)"
+    },
+    {
+      "pattern": "\\b218(?:\\.0)?\\s*KB\\b",
+      "reason": "Legacy v5.2.0 binary size presented as current (current is 222 KB / 226,816 B)"
     },
     {
       "pattern": "\\b0/6\\s*->\\s*2/3\\b",

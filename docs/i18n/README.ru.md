@@ -6,7 +6,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/skydesk-banner.png">
     <source media="(prefers-color-scheme: light)" srcset="../../docs/assets/skydesk-banner-light.png">
-    <img src="../../docs/assets/skydesk-banner.png" alt="SkyDesk: нативный Windows драйвер MCP и CLI на 218 KB" width="100%">
+    <img src="../../docs/assets/skydesk-banner.png" alt="SkyDesk: нативный Windows драйвер MCP и CLI на 222 KB" width="100%">
   </picture>
 </p>
 
@@ -21,7 +21,7 @@
 
 <p align="center">
   <b>Нативное управление Windows для Claude Code, Codex, Cursor, LM Studio и Antigravity.</b><br>
-  Дает любому ИИ-агенту или локальной VLM быстрые глаза и руки на Windows локально или через OpenSSH в одном бинарнике на <b>218 KB</b> без pip-зависимостей и с треем Fluent 2.
+  Дает любому ИИ-агенту или локальной VLM быстрые глаза и руки на Windows локально или через OpenSSH в одном бинарнике на <b>222 KB</b> без pip-зависимостей и с треем Fluent 2.
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 ## Быстрый старт
 
-Требуется Python 3.11+ (`0` сторонних pip-зависимостей). Флаг `--auto-init` сам компилирует встроенным `csc.exe` и запускает `218 KB` службу Windows с треем Fluent 2 при первом вызове (для фонового режима передайте `--no-tray`). Единый профиль `default` (`7` компактных инструментов, `~1,249` tok) работает из коробки для облачных моделей и локальных 4B-35B VLM.
+Требуется Python 3.11+ (`0` сторонних pip-зависимостей). Флаг `--auto-init` сам компилирует встроенным `csc.exe` и запускает `222 KB` службу Windows с треем Fluent 2 при первом вызове (для фонового режима передайте `--no-tray`). Единый профиль `default` (`7` компактных инструментов, `~1,249` tok) работает из коробки для облачных моделей и локальных 4B-35B VLM.
 
 **1. Автонастройка через вашего агента** (`npx skills add Apartman36/skydesk` или вставьте в Claude Code / Codex / Cursor / Antigravity):
 
@@ -86,7 +86,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 | Метрика | **SkyDesk v5.2.1** | DeskDive v0.5.2 (Rust) | Windows-MCP 0.9.1 (Python) |
 | :--- | :--- | :--- | :--- |
-| **Размер и зависимости** | **218 KB** (`0` pip-пакетов; в 90x / 725x меньше) | 19.55 MB (`0` зависимостей) | 158.10 MB (83 пакета) |
+| **Размер и зависимости** | **222 KB** (`0` pip-пакетов; в 88x / 714x меньше) | 19.55 MB (`0` зависимостей) | 158.10 MB (83 пакета) |
 | **Налог на контекст MCP** | **~1,249 tok** (`default`, `7` шт) / **~4,228** (`full`, `14`) | ~7,309 tok (6 инструментов) | ~7,812 tok (21 инструмент) |
 | **Скриншот 1440p / UIA** | **139 ms** / **21 ms** свежий (**6.4 ms** кэш) | 248 ms / 52 ms (без кэша) | 354 ms / 333 ms (без кэша) |
 | **Живая Арена (3 модели)** | **7/9 (78%)**, `362.5K` tok, `44` вызова | 3/9 (33%), `1,032.6K` tok | 7/9 (78%), `652.3K` tok, `66` вызовов |
@@ -105,7 +105,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 ## Безопасность и приватность
 
 - **Человек всегда главнее:** сдвиг мыши `>40 px` (15-секундное окно перехвата после действий ввода, которое не сбрасывается скриншотами), `Ctrl+Alt+Pause` / `Ctrl+Alt+Backspace` или переключатель трея `Watch only` / `Stop` (блокирует `clipboard(get)` и `shutdown`; без удаленной разблокировки по TCP) мгновенно обрывают ввод
-- **Усиленная защита и проверяемая сборка:** `win_gui_launch` включается только флагом `--allow-launch` и жестко блокирует UNC-пути и 13 LOLBin; заблокировано нацеливание на собственную панель SkyDesk (`target_self_blocked` и скрытие из списка окон); локальная компиляция из 8 читаемых файлов C# (`223,232 B`, `0` pip-зависимостей, `0` угроз Defender), `127.0.0.1` + v2 HMAC-SHA256, `WDA_EXCLUDEFROMCAPTURE` и маскировка паролей и приватного буфера обмена
+- **Усиленная защита и проверяемая сборка:** `win_gui_launch` включается только флагом `--allow-launch` и жестко блокирует UNC-пути и 13 LOLBin; заблокировано нацеливание на собственную панель SkyDesk (`target_self_blocked` и скрытие из списка окон); локальная компиляция из 8 читаемых файлов C# (`226,816 B`, `0` pip-зависимостей, `0` угроз Defender), `127.0.0.1` + v2 HMAC-SHA256, `WDA_EXCLUDEFROMCAPTURE` и маскировка паролей и приватного буфера обмена
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)
 

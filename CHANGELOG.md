@@ -1,7 +1,7 @@
 # Changelog
 
 ## [5.2.1] - 2026-12-29
-Codex CLI `0.180.0` compatibility fix, P0/P1 security hardening (opt-in `--allow-launch` + UNC/13-LOLBin hard blocks, `SelfPid` self-targeting guard, 15 s mouse takeover latch, `Watch only` `clipboard(get)` & `shutdown` gating), and 2-profile MCP simplification driven by a 44-run live A/B stress-test & ablation (**`227/227`** unit + static C# audit tests PASS, `0` third-party pip deps, Python `3.11+`, `scripts/check_consistency.py` 0 warnings):
+Codex CLI `0.180.0` compatibility fix, P0/P1 security hardening (opt-in `--allow-launch` + UNC/13-LOLBin hard blocks, `SelfPid` self-targeting guard, 15 s mouse takeover latch, `Watch only` `clipboard(get)` & `shutdown` gating), and 2-profile MCP simplification driven by a 44-run live A/B stress-test & ablation (**`226,816` bytes / `221.5 KB`** single C# `.exe` compiled from 8 modular `windows/*.cs` files via built-in `csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, **`0` Windows Defender threats** sig `1.469.10.0`, **`227/227`** unit + static C# audit tests PASS, `0` third-party pip deps, Python `3.11+`, `scripts/check_consistency.py` 0 warnings):
 
 - **Fix P0 Codex CLI `0.180.0` Blocker (`win_ssh_gui/mcp/server.py`):**
   - Removed the custom `server/discover` handler so `server/discover` returns standard JSON-RPC `-32601 Method not found`; Codex CLI `0.180.0` immediately falls back to `initialize (2025-06-18)` -> `tools/list` -> `tools/call` cleanly instead of discovering 0 tools.

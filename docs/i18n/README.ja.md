@@ -6,7 +6,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/skydesk-banner.png">
     <source media="(prefers-color-scheme: light)" srcset="../../docs/assets/skydesk-banner-light.png">
-    <img src="../../docs/assets/skydesk-banner.png" alt="SkyDesk: 218 KB ネイティブ Windows コンピュータ操作 MCP・CLI ドライバー" width="100%">
+    <img src="../../docs/assets/skydesk-banner.png" alt="SkyDesk: 222 KB ネイティブ Windows コンピュータ操作 MCP・CLI ドライバー" width="100%">
   </picture>
 </p>
 
@@ -21,7 +21,7 @@
 
 <p align="center">
   <b>Claude Code・Codex・Cursor・LM Studio・Antigravity 向けネイティブ Windows GUI ドライバー。</b><br>
-  外部 pip 依存ゼロの <b>218 KB</b> ネイティブバイナリと Fluent 2 トレイ緊急停止パネルにより、ローカル実行と OpenSSH 経由のリモート Windows 操作を高速・安全に実現します。
+  外部 pip 依存ゼロの <b>222 KB</b> ネイティブバイナリと Fluent 2 トレイ緊急停止パネルにより、ローカル実行と OpenSSH 経由のリモート Windows 操作を高速・安全に実現します。
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 ## クイックスタート
 
-Python 3.11 以上（外部 pip パッケージ `0` 個）で動作します。初回呼び出し時に `--auto-init` が Windows 標準の `csc.exe` で `218 KB` のネイティブリスナーと Fluent 2 トレイを自動ビルド・起動します（ヘッドレス実行は `--no-tray`）。統合された `default` プロファイル（軽量 `7` ツール、`~1,249` tok）はクラウドモデルと 4B-35B ローカル VLM の両方にそのまま最適です。
+Python 3.11 以上（外部 pip パッケージ `0` 個）で動作します。初回呼び出し時に `--auto-init` が Windows 標準の `csc.exe` で `222 KB` のネイティブリスナーと Fluent 2 トレイを自動ビルド・起動します（ヘッドレス実行は `--no-tray`）。統合された `default` プロファイル（軽量 `7` ツール、`~1,249` tok）はクラウドモデルと 4B-35B ローカル VLM の両方にそのまま最適です。
 
 **1. コーディングエージェントに自動セットアップさせる**（`npx skills add Apartman36/skydesk` または Claude Code / Codex / Cursor / Antigravity へ貼り付け）:
 
@@ -86,7 +86,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 | 項目 | **SkyDesk v5.2.1** | DeskDive v0.5.2 (Rust) | Windows-MCP 0.9.1 (Python) |
 | :--- | :--- | :--- | :--- |
-| **サイズと依存** | **218 KB**（pip 依存 `0`、90x / 725x 小型） | 19.55 MB（依存 `0`） | 158.10 MB（83 パッケージ） |
+| **サイズと依存** | **222 KB**（pip 依存 `0`、88x / 714x 小型） | 19.55 MB（依存 `0`） | 158.10 MB（83 パッケージ） |
 | **MCP トークン消費** | **~1,249 tok** (`default`, `7` 種) / **~4,228** (`full`, `14`) | ~7,309 tok（6 ツール） | ~7,812 tok（21 ツール） |
 | **1440p 撮影 / UIA** | **139 ms** / 初回 **21 ms**（キャッシュ **6.4 ms**） | 248 ms / 52 ms（キャッシュなし） | 354 ms / 333 ms（キャッシュなし） |
 | **3 モデル実機 Arena** | **7/9 (78%)**、`362.5K` tok、`44` 呼出 | 3/9 (33%)、`1,032.6K` tok | 7/9 (78%)、`652.3K` tok、`66` 呼出 |
@@ -105,7 +105,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 ## セキュリティとプライバシー
 
 - **常に人間の操作が最優先:** マウスを `40 px` 以上動かす（読み取り専用ショットで解除されない 15 秒間の操作後テイクオーバー監視）、`Ctrl+Alt+Pause` / `Ctrl+Alt+Backspace` を押す、またはトレイで `Watch only` / `Stop`（`clipboard(get)` と `shutdown` も遮断、TCP リモート解除なし）を選ぶだけで即時停止できます。
-- **強化された実行保護と監査可能なビルド:** `win_gui_launch` はオプトイン（`--allow-launch`）で UNC パスと 13 種の LOLBin をハードブロックし、SkyDesk 自身のコントロールパネル操作も遮断・非表示化（`target_self_blocked`）します。8 本の可読な C# ソースからローカルビルド（`223,232 B`、pip 依存 `0`、Defender 検出 `0` 件）、ループバック限定 v2 相互 HMAC-SHA256、`WDA_EXCLUDEFROMCAPTURE`、パスワード欄・機密クリップボード保護を備えています。
+- **強化された実行保護と監査可能なビルド:** `win_gui_launch` はオプトイン（`--allow-launch`）で UNC パスと 13 種の LOLBin をハードブロックし、SkyDesk 自身のコントロールパネル操作も遮断・非表示化（`target_self_blocked`）します。8 本の可読な C# ソースからローカルビルド（`226,816 B`、pip 依存 `0`、Defender 検出 `0` 件）、ループバック限定 v2 相互 HMAC-SHA256、`WDA_EXCLUDEFROMCAPTURE`、パスワード欄・機密クリップボード保護を備えています。
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)
 

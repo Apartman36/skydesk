@@ -100,7 +100,7 @@
 
     <g transform="translate(2, 238)" font-family="Liberation Mono, DejaVu Sans Mono, monospace" font-size="14" font-weight="700">
       <rect x="0" y="0" width="124" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
-      <text x="62" y="21" text-anchor="middle" fill="#38BDF8">218 KB C#</text>
+      <text x="62" y="21" text-anchor="middle" fill="#38BDF8">222 KB C#</text>
 
       <rect x="138" y="0" width="130" height="32" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
       <text x="203" y="21" text-anchor="middle" fill="#CBD5E1">0 pip deps</text>
