@@ -1544,7 +1544,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         # 2. CI enforces 256 KB cap, Python 3.11-3.13 matrix, macOS unit test job, 2 clean profiles + aliases + Codex server/discover -32601
         self.assertIn("262144", ci_src)
         self.assertIn("'3.13'", ci_src)
-        macos_ci_src = (ROOT / ".github" / "workflows" / "macos.yml").read_text(encoding="utf-8")
+        macos_ci_src = (REPO_ROOT / ".github" / "workflows" / "macos.yml").read_text(encoding="utf-8")
         self.assertIn("macos-latest", macos_ci_src)
         self.assertIn('"--profile", "full"', ci_src)
         self.assertIn('"--allow-launch"', ci_src)
