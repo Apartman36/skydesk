@@ -2388,6 +2388,7 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
         str(csc),
         "/nologo",
         "/warn:4",
+        "/warnaserror",
         "/optimize",
         "/target:winexe",
         f"/out:{tmp_exe}",
@@ -2604,7 +2605,7 @@ $exeNew = Join-Path $base '{exe_name}.new'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
 if (-not (Test-Path $csc)) {{ $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }}
 if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
-& $csc /nologo /warn:4 /optimize /target:winexe "/out:$exeNew" `
+& $csc /nologo /warn:4 /warnaserror /optimize /target:winexe "/out:$exeNew" `
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
   @csFiles
 if ($LASTEXITCODE -ne 0) {{ Remove-Item $exeNew -Force -ErrorAction SilentlyContinue; {cs_cleanup_ps}; throw "csc.exe failed with exit code $LASTEXITCODE" }}

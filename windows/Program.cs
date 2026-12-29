@@ -572,7 +572,7 @@ namespace WinSshGui
             {
                 IntPtr fg = Win32.GetForegroundWindow();
                 resp["version"] = VERSION; resp["port"] = _port; resp["pid"] = CurPid;
-                resp["ram_mb"] = Win32.GetSelfRamMb();
+                resp["ram_mb"] = Win32.GetSelfPrivateRamMb();
                 resp["auth_v2_required"] = !_allowV1;
                 resp["paused"] = _uiPaused;
                 resp["read_only"] = _uiReadOnly;

@@ -516,6 +516,7 @@ class TestCliV20(unittest.TestCase):
         compile_ps = captured_ps[1]
         install_ps = captured_ps[2]
         self.assertIn("/warn:4", compile_ps)
+        self.assertIn("/warnaserror", compile_ps)
         self.assertIn("/out:$exeNew", compile_ps)
         self.assertNotIn("Stop-Process", compile_ps)
         self.assertIn(
@@ -654,6 +655,7 @@ class TestCliV20(unittest.TestCase):
             self.assertEqual(existing_exe.read_bytes(), b"OLD_EXE")
             self.assertTrue(captured_cmds)
             joined_cmd = " ".join(captured_cmds[0])
+            self.assertIn("/warnaserror", joined_cmd)
             for wpf_dll in ("UIAutomationClient.dll", "UIAutomationTypes.dll", "WindowsBase.dll"):
                 self.assertNotIn(wpf_dll, joined_cmd)
 

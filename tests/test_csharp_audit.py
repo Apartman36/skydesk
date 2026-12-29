@@ -1520,6 +1520,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         for tok in ("PROCESS_MEMORY_COUNTERS_EX", "PrivateUsage", "GetSelfPrivateRamMb()", "RegisterWindowMessage(", "SHOpenFolderAndSelectItems("):
             self.assertIn(tok, win_src)
         self.assertIn("Win32.GetSelfPrivateRamMb()", tray_src)
+        self.assertIn('resp["ram_mb"] = Win32.GetSelfPrivateRamMb();', self.cs_files["Program.cs"])
 
         # Single InstalledFontCollection call in ControlPanelForm static ctor
         self.assertEqual(tray_src.count("new InstalledFontCollection()"), 1)
