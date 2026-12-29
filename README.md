@@ -62,7 +62,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 ```
 
 <details>
-<summary><strong>3. Remote SSH (macOS/Linux to Windows), Parallel Fleets, CLI, 2 Profiles (`default` | `full`), `--fast` &amp; Opt-In `--allow-launch`</strong></summary>
+<summary><strong>3. Remote SSH (macOS/Linux to Windows), Parallel Fleets, CLI, 2 Profiles (<code>default</code> | <code>full</code>), <code>--fast</code> &amp; Opt-In <code>--allow-launch</code></strong></summary>
 
 - **Remote OpenSSH (bypasses Session 0):** run `uvx skydesk init` once, then omit `--local --auto-init` in your MCP config. Verify with `uvx skydesk doctor`.
 - **Parallel SSH fleet:** pass `--targets fleet.json` to drive multiple Windows PCs or VMs concurrently from one MCP process with per-target FIFO locks and isolated caches.
