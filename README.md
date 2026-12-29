@@ -66,7 +66,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 - **Remote OpenSSH (bypasses Session 0):** run `uvx skydesk init` once, then omit `--local --auto-init` in your MCP config. Verify with `uvx skydesk doctor`.
 - **Parallel SSH fleet:** pass `--targets fleet.json` to drive multiple Windows PCs or VMs concurrently from one MCP process with per-target FIFO locks and isolated caches.
-- **Standalone CLI & legacy aliases:** install with `pip install skydesk` (provides both `skydesk` / `skydesk-mcp` and backward-compatible `win-ssh-gui` / `win-ssh-gui-mcp` CLI aliases, `WIN_SSH_GUI_*` env fallback, and `win_gui_*` tool names; the legacy `win-ssh-gui` PyPI package remains frozen at `v4.0.0`).
+- **Standalone CLI & legacy aliases:** install with `pip install skydesk` or `pip install win-ssh-gui` (an official compatibility alias that installs `skydesk` `v5.2.1` live on PyPI and provides both `skydesk` / `skydesk-mcp` and backward-compatible `win-ssh-gui` / `win-ssh-gui-mcp` CLI aliases, `WIN_SSH_GUI_*` env fallback, and `win_gui_*` tool names).
 - **2 clean MCP profiles + modifiers:**
   - `default` (new default: `7` lean tools, `4,997` chars / `~1,249` tok, `-70.5%` vs `full`): `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus` (incl. `state="close"`), `win_gui_drag_scroll`, `win_gui_status`. Uses compact `e1..eN` lines (`-66%` runtime shot tokens), `coord_space="shot"` default, auto-attached `expected_layout_hash` & `annotation_id`, universal fail-closed `non_editable_element`, and zero forced `reason` overhead.
   - `full` (`--profile full`: `14` tools, `16,914` chars / `~4,228` tok): adds `ping`, `uia` (cache/diff), `wait_for`, `click_uia`, separate `drag`/`scroll`, `clipboard`, and `batch`.

@@ -64,7 +64,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 - **远程 OpenSSH（穿透 Session 0 隔离）:** 先执行一次 `uvx skydesk init`，然后在 MCP 配置中去掉 `--local --auto-init`，执行 `uvx skydesk doctor` 验证连通性。
 - **多机并发 SSH 集群:** 传入 `--targets fleet.json`，通过单个 MCP 进程并发调度多台 Windows 主机或虚拟机，具备按目标隔离的 FIFO 锁与缓存。
-- **独立 CLI 与旧版别名:** 通过 `pip install skydesk` 安装（同时提供 `skydesk` / `skydesk-mcp` 与向后兼容的 `win-ssh-gui` / `win-ssh-gui-mcp` 命令、`WIN_SSH_GUI_*` 环境变量及 `win_gui_*` 工具名；旧 PyPI 包 `win-ssh-gui` 冻结在 `v4.0.0`）。
+- **独立 CLI 与旧版别名:** 通过 `pip install skydesk` 或 `pip install win-ssh-gui` 安装（`win-ssh-gui` 为官方兼容别名包，在 PyPI 上实时安装 `skydesk` `v5.2.1`，同时提供 `skydesk` / `skydesk-mcp` 与向后兼容的 `win-ssh-gui` / `win-ssh-gui-mcp` 命令、`WIN_SSH_GUI_*` 环境变量及 `win_gui_*` 工具名）。
 - **2 套简洁 MCP 配置档与参数:**
   - `default`（默认，`7` 个精简工具，`4,997` 字符 / `~1,249` tok，比 `full` 节省 `70.5%`）: `win_gui_shot`、`win_gui_click`、`win_gui_type`、`win_gui_key`、`win_gui_focus`（支持 `state="close"`）、`win_gui_drag_scroll`、`win_gui_status`。默认紧凑 `e1..eN` 元素行（截图 token 降低 `66%`）、`coord_space="shot"`、自动附带 `expected_layout_hash` 与 `annotation_id`、全档启用 `non_editable_element` 防误输入保护、零强制 `reason` 开销。
   - `full`（`--profile full`，`14` 个工具，`16,914` 字符 / `~4,228` tok）: 增加 `ping`、`uia`（缓存/差分）、`wait_for`、`click_uia`、独立 `drag`/`scroll`、`clipboard` 与 `batch`。

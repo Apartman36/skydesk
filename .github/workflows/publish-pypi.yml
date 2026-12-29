@@ -51,6 +51,78 @@ jobs:
       - name: Publish to PyPI via Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
+  publish-alias:
+    needs: publish
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.sign_release_tag == '')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Build and check win-ssh-gui compatibility alias
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r .github/requirements-publish.txt
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          rm -rf /tmp/win-ssh-gui-alias dist-alias
+          mkdir -p /tmp/win-ssh-gui-alias dist-alias
+          cp LICENSE /tmp/win-ssh-gui-alias/LICENSE
+          python3 - "${VERSION}" <<'PYEOF'
+          import pathlib, sys
+
+          ver = sys.argv[1]
+          root = pathlib.Path("/tmp/win-ssh-gui-alias")
+
+          (root / "README.md").write_text(
+              "# win-ssh-gui (Compatibility Alias for SkyDesk)\n\n"
+              "`win-ssh-gui` has been renamed to **[SkyDesk](https://github.com/Apartman36/skydesk)** (`pip install skydesk`).\n\n"
+              f"This package is an official compatibility alias that installs `skydesk=={ver}` and preserves all "
+              "`win-ssh-gui`, `win-ssh-gui-mcp`, and `skydesk` CLI/MCP entrypoints.\n\n"
+              "```bash\n"
+              "pip install skydesk\n"
+              "# or\n"
+              "uvx --from skydesk skydesk-mcp --local --auto-init\n"
+              "```\n",
+              encoding="utf-8",
+          )
+
+          (root / "pyproject.toml").write_text(
+              '[build-system]\n'
+              'requires = ["setuptools>=77.0.3"]\n'
+              'build-backend = "setuptools.build_meta"\n\n'
+              '[project]\n'
+              'name = "win-ssh-gui"\n'
+              f'version = "{ver}"\n'
+              'description = "Compatibility alias for SkyDesk (skydesk): native Windows automation CLI & MCP server"\n'
+              'readme = "README.md"\n'
+              'license = "MIT"\n'
+              'license-files = ["LICENSE"]\n'
+              'requires-python = ">=3.11"\n'
+              'authors = [{name = "Antonii Sarychev"}]\n'
+              f'dependencies = ["skydesk=={ver}"]\n\n'
+              '[project.urls]\n'
+              'Homepage = "https://github.com/Apartman36/skydesk"\n'
+              'Repository = "https://github.com/Apartman36/skydesk"\n\n'
+              '[tool.setuptools]\n'
+              'packages = []\n'
+              'py-modules = []\n',
+              encoding="utf-8",
+          )
+          PYEOF
+          python -m build --outdir "${GITHUB_WORKSPACE}/dist-alias" /tmp/win-ssh-gui-alias
+          twine check dist-alias/*
+      - name: Publish win-ssh-gui alias to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist-alias/
+          skip-existing: true
+
   publish-mcp-registry:
     needs: publish
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.sign_release_tag == '')

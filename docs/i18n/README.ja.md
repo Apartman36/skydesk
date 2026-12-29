@@ -64,7 +64,7 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 - **リモート OpenSSH（Session 0 分離を回避）:** 最初に `uvx skydesk init` を実行し、MCP 設定から `--local --auto-init` を外します。疎通確認は `uvx skydesk doctor` で実行できます。
 - **並列 SSH フリート:** `--targets fleet.json` を指定すると、単一 MCP プロセスから複数台の Windows PC や VM を対象別 FIFO ロック・分離キャッシュで並列操作できます。
-- **スタンドアロン CLI と互換エイリアス:** `pip install skydesk` でインストールします（`skydesk` / `skydesk-mcp` と後方互換の `win-ssh-gui` / `win-ssh-gui-mcp` CLI コマンド、`WIN_SSH_GUI_*` 環境変数、`win_gui_*` ツール名を提供。旧 PyPI パッケージ `win-ssh-gui` は `v4.0.0` で凍結）。
+- **スタンドアロン CLI と互換エイリアス:** `pip install skydesk` または `pip install win-ssh-gui` でインストールします（`win-ssh-gui` は PyPI で公開中の公式互換エイリアスとして `skydesk` `v5.2.1` を導入し、`skydesk` / `skydesk-mcp` と後方互換の `win-ssh-gui` / `win-ssh-gui-mcp` CLI コマンド、`WIN_SSH_GUI_*` 環境変数、`win_gui_*` ツール名を提供）。
 - **2 つのシンプルな MCP プロファイルとオプション:**
   - `default`（既定、`7` ツール、`4,997` 文字 / `~1,249` tok、`full` 比 `-70.5%`）: `win_gui_shot`、`win_gui_click`、`win_gui_type`、`win_gui_key`、`win_gui_focus`（`state="close"` 対応）、`win_gui_drag_scroll`、`win_gui_status`。圧縮 `e1..eN` 行（ショット当たり `-66%` トークン）、`coord_space="shot"` 既定、`expected_layout_hash`・`annotation_id` 自動付与、全プロファイル有効の `non_editable_element` ガード、必須 `reason` なしの設計です。
   - `full`（`--profile full`、`14` ツール、`16,914` 文字 / `~4,228` tok）: `ping`、`uia`（キャッシュ/差分）、`wait_for`、`click_uia`、個別 `drag`/`scroll`、`clipboard`、`batch` を追加。

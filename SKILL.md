@@ -15,7 +15,7 @@ Native Windows GUI MCP & CLI driver (Python 3.11+, 0 pip deps; local/WSL or Open
   `{"mcpServers":{"skydesk":{"command":"uvx","args":["--from","skydesk","skydesk-mcp","--local","--auto-init"]}}}`
 - **Remote SSH (macOS/Linux -> Windows):** run `uvx skydesk init`, then omit `--local --auto-init`. Check: `uvx skydesk doctor [--local]`.
 
-## Custom Agent Harnesses (Telegram / Linux / OpenClaw)
+## Custom Agent Harnesses (Telegram / Linux / OpenClaw / Hermes)
 
 - Run one persistent stdio `skydesk-mcp` (`default` 7 tools, `~1,249` tok; headless over SSH; pass `--no-tray` locally).
 - Control parallel Windows SSH fleets from one process via `--targets fleet.json` (per-target FIFO locks, isolated caches, Session 0 bypass).
