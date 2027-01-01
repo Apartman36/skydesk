@@ -80,6 +80,10 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 ### SkyCUA-27B Live A100-80GB Integration (`examples/skycua_bridge.py`)
 
+<p align="center">
+  <img src="docs/assets/skycua_a100_1x.webp" alt="SkyCUA-27B 1x real-time A100-80GB replay with Bezier cursor: 12/12 targets in 10.65s, 2.9 px avg error" width="100%">
+</p>
+
 `Accio-org/SkyCUA` (`SkyCUA-27B`) runs `skycua-serve` on Linux x86-64 CUDA only and leaves OS execution to the caller. SkyDesk ships a zero-dependency multipart adapter (`examples/skycua_bridge.py`) with normalized `[0, 1]` -> HiDPI physical clamping, rolling 9-frame `history_frames`, frame-diff `stall_detected` escalation, and Watch-Only kill-switch safety.
 
 | SkyCUA-27B Metric (`NVIDIA A100 80GB PCIe`, `vllm_unified`) | Measured Result |
