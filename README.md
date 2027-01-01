@@ -78,6 +78,19 @@ codex mcp add skydesk -- uvx --from skydesk skydesk-mcp --local --auto-init
 
 ## Benchmarks
 
+### SkyCUA-27B Live A100-80GB Integration (`examples/skycua_bridge.py`)
+
+`Accio-org/SkyCUA` (`SkyCUA-27B`) runs `skycua-serve` on Linux x86-64 CUDA only and leaves OS execution to the caller. SkyDesk ships a zero-dependency multipart adapter (`examples/skycua_bridge.py`) with normalized `[0, 1]` -> HiDPI physical clamping, rolling 9-frame `history_frames`, frame-diff `stall_detected` escalation, and Watch-Only kill-switch safety.
+
+| SkyCUA-27B Metric (`NVIDIA A100 80GB PCIe`, `vllm_unified`) | Measured Result |
+| :--- | :--- |
+| **Steady VRAM** | **`59.4 - 59.7 GB`** / `80 GB` (18 BF16 shards, FP8 KV cache) |
+| **Fast Path (`skycua_dual`, 1280x720 PNG)** | **`576 - 579 ms`** wall (`564 ms` model, **`0`** decode tokens, `entropy 0.012`) |
+| **Slow Escalation (`stall` / `verify_finish`)** | **`5,629 - 6,898 ms`** (`127` decode / `90` thinking tokens; **`~10x`** gap) |
+| **Live 1x Target Arena (`12` targets)** | **`12/12` hits (`0` misses) in `10.65 s`** (`640 ms` avg end-to-end, **`2.9 px`** avg / `5.4 px` max error) |
+
+### Head-to-Head: SkyDesk vs DeskDive vs Windows-MCP
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chart_v520_overview_dark.png">
