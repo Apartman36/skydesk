@@ -1,15 +1,17 @@
-"""Local zero-GPU pytest suite for SkyDesk <-> SkyCUA bridge."""
+"""Local zero-GPU stdlib unittest suite for SkyDesk <-> SkyCUA bridge."""
 from __future__ import annotations
 
 import email
 import json
+import pathlib
+import sys
 import threading
+import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-import pytest
-
-import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "examples")); from skycua_bridge import (
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "examples"))
+from skycua_bridge import (  # noqa: E402
     SkyCuaHttpClient,
     make_minimal_png,
     norm_to_phys,
@@ -120,68 +122,75 @@ class MockSkyDesk:
         return {"ok": True}
 
 
-def test_hidpi_and_multimonitor_clamping() -> None:
-    # Secondary monitor at negative X offset (-1920..0)
-    assert norm_to_phys(0.0, 0.0, (-1920, 0, 1920, 1080)) == (-1920, 0)
-    assert norm_to_phys(1.0, 1.0, (-1920, 0, 1920, 1080)) == (-1, 1079)
-    assert norm_to_phys(0.5, 0.5, (0, 0, 2560, 1440)) == (1280, 720)
-    # Out-of-bounds clamped safely
-    assert norm_to_phys(-0.2, 1.4, (0, 0, 1920, 1080)) == (0, 1079)
+class TestSkyCuaBridge(unittest.TestCase):
+    def test_hidpi_and_multimonitor_clamping(self) -> None:
+        # Secondary monitor at negative X offset (-1920..0)
+        self.assertEqual(norm_to_phys(0.0, 0.0, (-1920, 0, 1920, 1080)), (-1920, 0))
+        self.assertEqual(norm_to_phys(1.0, 1.0, (-1920, 0, 1920, 1080)), (-1, 1079))
+        self.assertEqual(norm_to_phys(0.5, 0.5, (0, 0, 2560, 1440)), (1280, 720))
+        # Out-of-bounds clamped safely
+        self.assertEqual(norm_to_phys(-0.2, 1.4, (0, 0, 1920, 1080)), (0, 1079))
+
+    def test_action_translations_and_keys(self) -> None:
+        rect = (0, 0, 1920, 1080)
+        self.assertEqual(normalize_key("Control"), "Ctrl")
+        self.assertEqual(normalize_key("Meta"), "Win")
+        self.assertEqual(normalize_key("ArrowDown"), "Down")
+
+        p = translate_action({"op": "double_click", "point": [0.5, 0.5]}, rect, "lh1")
+        self.assertEqual(
+            p,
+            [{"action": "click", "x": 960, "y": 540, "double": True, "expected_layout_hash": "lh1"}],
+        )
+
+        p = translate_action({"op": "hotkey", "keys": ["Control", "Shift", "Escape"]}, rect)
+        self.assertEqual(p, [{"action": "key", "combo": "Ctrl+Shift+Esc", "ensure_en_layout": True}])
+
+        p = translate_action({"op": "scroll", "point": [0.5, 0.5], "direction": "down", "amount": 2}, rect)
+        self.assertEqual(p, [{"action": "scroll", "x": 960, "y": 540, "delta": -240, "delta_x": 0}])
+
+        p = translate_action({"op": "type", "point": [0.25, 0.5], "text": "hello", "enter": True}, rect)
+        self.assertEqual(len(p), 2)
+        self.assertEqual(p[0]["action"], "click")
+        self.assertEqual(p[1]["action"], "type")
+        self.assertTrue(p[1]["press_enter"])
+
+    def test_12_step_sliding_9_frame_window(self) -> None:
+        scripted = [
+            {"status": "ok", "route": {"accepted": "fast"}, "plan": {"actions": [{"op": "click", "point": [0.1 + i * 0.05, 0.5]}]}}
+            for i in range(11)
+        ] + [{"status": "ok", "route": {"accepted": "fast"}, "plan": {"actions": [], "terminal": "finished"}}]
+
+        with MockSkyCuaServer(scripted) as srv:
+            desk = MockSkyDesk()
+            stats = run_episode(SkyCuaHttpClient(srv.url), desk, "12-step test", max_steps=15)
+            self.assertEqual(stats.status, "terminal")
+            self.assertEqual(stats.terminal, "finished")
+            self.assertEqual(stats.steps, 12)
+            # Step 11 (index 11) must have exactly 9 history frames (history_0..history_8)
+            last_meta = srv.received[-1]["meta"]
+            self.assertEqual(len(last_meta["history"]), 11)
+            self.assertEqual(len(last_meta["history_frames"]), 9)
+
+    def test_stall_escalation_and_watch_only_and_abort(self) -> None:
+        scripted = [
+            {"status": "ok", "route": {"accepted": "fast"}, "plan": {"actions": [{"op": "click", "point": [0.5, 0.5]}]}},
+            {"status": "ok", "route": {"accepted": "fast"}, "plan": {"actions": [{"op": "click", "point": [0.5, 0.5]}]}},
+            {"status": "ok", "route": {"accepted": "slow"}, "plan": {"actions": [], "terminal": "finished"}},
+        ]
+        with MockSkyCuaServer(scripted) as srv:
+            desk = MockSkyDesk(static_frame=True)
+            stats = run_episode(SkyCuaHttpClient(srv.url), desk, "stall test", watch_only=True)
+            self.assertEqual(stats.status, "terminal")
+            self.assertEqual(len(desk.exec_calls), 0)  # watch_only blocks all mutating RPCs
+            self.assertTrue(srv.received[2]["meta"]["routing"]["stall_detected"])
+
+        with MockSkyCuaServer(scripted) as srv:
+            desk = MockSkyDesk(inject_exec_error="user_interrupted")
+            stats = run_episode(SkyCuaHttpClient(srv.url), desk, "abort test")
+            self.assertEqual(stats.status, "aborted:user_interrupted")
+            self.assertEqual(stats.steps, 1)
 
 
-def test_action_translations_and_keys() -> None:
-    rect = (0, 0, 1920, 1080)
-    assert normalize_key("Control") == "Ctrl"
-    assert normalize_key("Meta") == "Win"
-    assert normalize_key("ArrowDown") == "Down"
-
-    p = translate_action({"op": "double_click", "point": [0.5, 0.5]}, rect, "lh1")
-    assert p == [{"action": "click", "x": 960, "y": 540, "double": True, "expected_layout_hash": "lh1"}]
-
-    p = translate_action({"op": "hotkey", "keys": ["Control", "Shift", "Escape"]}, rect)
-    assert p == [{"action": "key", "combo": "Ctrl+Shift+Esc", "ensure_en_layout": True}]
-
-    p = translate_action({"op": "scroll", "point": [0.5, 0.5], "direction": "down", "amount": 2}, rect)
-    assert p == [{"action": "scroll", "x": 960, "y": 540, "delta": -240, "delta_x": 0}]
-
-    p = translate_action({"op": "type", "point": [0.25, 0.5], "text": "hello", "enter": True}, rect)
-    assert len(p) == 2
-    assert p[0]["action"] == "click" and p[1]["action"] == "type" and p[1]["press_enter"] is True
-
-
-def test_12_step_sliding_9_frame_window() -> None:
-    scripted = [
-        {"status": "ok", "route": {"accepted": "fast"}, "plan": {"actions": [{"op": "click", "point": [0.1 + i * 0.05, 0.5]}]}}
-        for i in range(11)
-    ] + [{"status": "ok", "route": {"accepted": "fast"}, "plan": {"actions": [], "terminal": "finished"}}]
-
-    with MockSkyCuaServer(scripted) as srv:
-        desk = MockSkyDesk()
-        stats = run_episode(SkyCuaHttpClient(srv.url), desk, "12-step test", max_steps=15)
-        assert stats.status == "terminal"
-        assert stats.terminal == "finished"
-        assert stats.steps == 12
-        # Step 11 (index 11) must have exactly 9 history frames (history_0..history_8)
-        last_meta = srv.received[-1]["meta"]
-        assert len(last_meta["history"]) == 11
-        assert len(last_meta["history_frames"]) == 9
-
-
-def test_stall_escalation_and_watch_only_and_abort() -> None:
-    scripted = [
-        {"status": "ok", "route": {"accepted": "fast"}, "plan": {"actions": [{"op": "click", "point": [0.5, 0.5]}]}},
-        {"status": "ok", "route": {"accepted": "fast"}, "plan": {"actions": [{"op": "click", "point": [0.5, 0.5]}]}},
-        {"status": "ok", "route": {"accepted": "slow"}, "plan": {"actions": [], "terminal": "finished"}},
-    ]
-    with MockSkyCuaServer(scripted) as srv:
-        desk = MockSkyDesk(static_frame=True)
-        stats = run_episode(SkyCuaHttpClient(srv.url), desk, "stall test", watch_only=True)
-        assert stats.status == "terminal"
-        assert len(desk.exec_calls) == 0  # watch_only blocks all mutating RPCs
-        assert srv.received[2]["meta"]["routing"]["stall_detected"] is True
-
-    with MockSkyCuaServer(scripted) as srv:
-        desk = MockSkyDesk(inject_exec_error="user_interrupted")
-        stats = run_episode(SkyCuaHttpClient(srv.url), desk, "abort test")
-        assert stats.status == "aborted:user_interrupted"
-        assert stats.steps == 1
+if __name__ == "__main__":
+    unittest.main()
